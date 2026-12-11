@@ -4,8 +4,9 @@ import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
 import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
 import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
 import { SweepPage, SweepRow, BarPiece } from "sweep_page.slint";
+import { AppsPage, AppRow, AppFile } from "apps_page.slint";
 
-export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow, SweepRow, BarPiece }
+export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow, SweepRow, BarPiece, AppRow, AppFile }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -85,24 +86,6 @@ component ConfirmDialog inherits Rectangle {
     }
 }
 
-component ComingSoon inherits Rectangle {
-    in property <string> title;
-    in property <string> step;
-    VerticalLayout {
-        alignment: center;
-        spacing: 12px;
-        MonoText { text: root.title; font-size: 16px; horizontal-alignment: center; }
-        Text {
-            text: "Arrives in " + root.step;
-            color: Theme.text;
-            font-size: 34px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
-        MonoText { text: "Run a scan in the Scan tab first. This tab will reuse its results."; horizontal-alignment: center; }
-    }
-}
-
 export component AppWindow inherits Window {
     title: "MaxSweep";
     preferred-width: 1440px;
@@ -166,6 +149,25 @@ export component AppWindow inherits Window {
     in property <string> sw-keep-text;
     in-out property <int> sw-mode;
     in property <bool> sw-has-selection;
+    // Apps tab
+    in property <bool> ap-loading: true;
+    in property <string> ap-headline;
+    in property <string> ap-badge;
+    in property <string> ap-status;
+    in property <[string]> ap-filters;
+    in property <int> ap-filter;
+    in property <[AppRow]> ap-rows;
+    in property <string> ap-inspect-name;
+    in property <string> ap-inspect-sub;
+    in property <string> ap-inspect-note;
+    in property <image> ap-inspect-icon;
+    in property <bool> ap-inspect-has-icon;
+    in property <string> ap-files-title;
+    in property <[AppFile]> ap-files;
+    in property <string> ap-warning;
+    in property <string> ap-selected-text: "0 B SELECTED PURGE";
+    in property <string> ap-safe-text;
+    in property <bool> ap-has-selection;
     // Leave room for the real macOS traffic lights drawn over our title bar.
     in property <length> titlebar-inset: 84px;
 
@@ -176,6 +178,11 @@ export component AppWindow inherits Window {
     callback reveal-item(int);
     callback sweep();
     callback sw-execute();
+    callback ap-pick(int);
+    callback ap-toggle(int);
+    callback ap-inspect(int);
+    callback ap-toggle-file(int);
+    callback ap-uninstall();
     callback confirm-yes();
     callback confirm-no();
     callback viz-open(int);
@@ -298,10 +305,30 @@ export component AppWindow inherits Window {
                 execute => { root.sw-execute(); }
                 go-scan => { root.active-tab = 0; }
             }
-            if root.active-tab == 4: ComingSoon { title: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; step: "step 3"; }
+            if root.active-tab == 4: AppsPage {
+                loading: root.ap-loading;
+                headline: root.ap-headline;
+                badge: root.ap-badge;
+                status: root.ap-status;
+                filters: root.ap-filters;
+                filter: root.ap-filter;
+                rows: root.ap-rows;
+                inspect-name: root.ap-inspect-name;
+                inspect-sub: root.ap-inspect-sub;
+                inspect-note: root.ap-inspect-note;
+                inspect-icon: root.ap-inspect-icon;
+                inspect-has-icon: root.ap-inspect-has-icon;
+                files-title: root.ap-files-title;
+                files: root.ap-files;
+                warning: root.ap-warning;
+                pick(i) => { root.ap-pick(i); }
+                toggle(i) => { root.ap-toggle(i); }
+                inspect(i) => { root.ap-inspect(i); }
+                toggle-file(i) => { root.ap-toggle-file(i); }
+            }
 
             // Floating purge bar
-            if (root.active-tab == 0 || root.active-tab == 2) && root.scanned: Rectangle {
+            if ((root.active-tab == 0 || root.active-tab == 2) && root.scanned) || (root.active-tab == 4 && !root.ap-loading): Rectangle {
                 x: parent.width - self.width - 36px;
                 y: parent.height - self.height - 30px;
                 width: bar.preferred-width;
@@ -321,17 +348,17 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         HorizontalLayout {
                             spacing: 14px;
-                            Text { text: root.active-tab == 2 ? root.lf-selected-text : root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 4 ? root.ap-selected-text : root.active-tab == 2 ? root.lf-selected-text : root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                             Text { text: "•"; color: Theme.muted; font-size: 18px; }
-                            Text { text: root.active-tab == 2 ? root.lf-safe-text : root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 4 ? root.ap-safe-text : root.active-tab == 2 ? root.lf-safe-text : root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                         }
-                        MonoText { text: "[ EXECUTE PURGE PROTOCOL ]"; font-size: 14px; }
+                        MonoText { text: root.active-tab == 4 ? "[ COMPLETE APP DELETION PROTOCOL ]" : "[ EXECUTE PURGE PROTOCOL ]"; font-size: 14px; }
                     }
                     PurgeButton {
                         y: (parent.height - self.height) / 2;
-                        text: "SWEEP SELECTED ITEMS";
-                        enabled: root.active-tab == 2 ? root.lf-has-selection : root.has-selection;
-                        clicked => { root.sweep(); }
+                        text: root.active-tab == 4 ? "UNINSTALL & PURGE SELECTED" : "SWEEP SELECTED ITEMS";
+                        enabled: root.active-tab == 4 ? root.ap-has-selection : root.active-tab == 2 ? root.lf-has-selection : root.has-selection;
+                        clicked => { if root.active-tab == 4 { root.ap-uninstall(); } else { root.sweep(); } }
                     }
                 }
             }

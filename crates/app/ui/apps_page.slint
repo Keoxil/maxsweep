@@ -1,0 +1,274 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MonoText, Badge, CheckBox, OutlineButton } from "components.slint";
+
+// One app (or one orphaned folder) in the list.
+export struct AppRow {
+    name: string,
+    tag: string,      // version, or "orphaned"
+    path: string,
+    used: string,     // "LAST USED: 3 DAYS AGO"
+    size: string,
+    selected: bool,
+    inspected: bool,  // shown in the inspector on the right
+    icon: image,
+    has-icon: bool,
+}
+
+// One file the app keeps, shown in the inspector.
+export struct AppFile {
+    path: string,
+    label: string,
+    size: string,
+    selected: bool,
+}
+
+// [ ALL APPS (58) ]-style filter
+component FilterTag inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 40px;
+    width: t.preferred-width + 28px;
+    border-radius: 6px;
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? #8a8a98 : Theme.border-strong;
+    background: active ? #15151b : touch.has-hover ? Theme.panel-2 : transparent;
+    t := Text { text: "[ " + root.text + " ]"; color: root.active ? Theme.text : Theme.text-dim; font-family: Theme.mono; font-size: 14px; letter-spacing: 0.6px; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component AppIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> name;
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    background: has-icon ? transparent : #1d1d24;
+    if root.has-icon: Image { source: root.icon; width: parent.width; height: parent.height; image-fit: contain; }
+    // Folder glyph for leftovers that have no app any more
+    if !root.has-icon: Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.muted;
+        stroke-width: 1.6px;
+        fill: transparent;
+        commands: "M3 6 H10 L12 8 H21 V19 H3 Z";
+    }
+}
+
+component AppLine inherits Rectangle {
+    in property <AppRow> data;
+    callback toggled();
+    callback inspect();
+    height: 84px;
+    border-radius: 8px;
+    border-width: data.inspected ? 1.5px : 0px;
+    border-color: #6a6a78;
+    background: data.inspected ? #15151b : touch.has-hover ? #101014 : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.inspect(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 14px;
+        CheckBox { y: (parent.height - self.height) / 2; checked: data.selected; toggled => { root.toggled(); } }
+        AppIcon { y: (parent.height - self.height) / 2; icon: data.icon; has-icon: data.has-icon; name: data.name; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Text { text: data.name; color: Theme.text; font-size: 18px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+                if data.tag != "": Rectangle {
+                    width: tag.preferred-width + 14px;
+                    height: 24px;
+                    border-radius: 4px;
+                    background: #1b1b21;
+                    tag := Text { text: data.tag; color: Theme.text-dim; font-size: 13px; }
+                }
+            }
+            Text { text: data.path; color: Theme.text-dim; font-family: Theme.mono; font-size: 13px; overflow: elide; }
+        }
+        Text { text: data.used; width: 200px; color: Theme.muted; font-family: Theme.mono; font-size: 13px; letter-spacing: 0.6px; vertical-alignment: center; }
+        Text { text: data.size; width: 90px; color: Theme.text; font-family: Theme.mono; font-size: 16px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+        HorizontalLayout {
+            width: 104px;
+            alignment: end;
+            OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: data.selected ? "REMOVE" : "REVIEW";
+                fg: data.selected ? Theme.danger : Theme.text-dim;
+                stroke: data.selected ? #5a1f2b : Theme.border-strong;
+                fill: data.selected ? Theme.danger-bg : transparent;
+                clicked => { root.inspect(); }
+            }
+        }
+    }
+}
+
+component FileLine inherits Rectangle {
+    in property <AppFile> data;
+    callback toggled();
+    height: 64px;
+    HorizontalLayout {
+        spacing: 14px;
+        CheckBox { y: (parent.height - self.height) / 2; checked: data.selected; toggled => { root.toggled(); } }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            Text { text: data.path; color: data.selected ? Theme.text : Theme.muted; font-size: 15px; font-weight: 600; overflow: elide; }
+            Text { text: data.label; color: Theme.text-dim; font-family: Theme.mono; font-size: 12px; }
+        }
+        Text { text: data.size; color: Theme.text; font-family: Theme.mono; font-size: 15px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+    }
+}
+
+export component AppsPage inherits Rectangle {
+    in property <bool> loading;
+    in property <string> headline;
+    in property <string> badge;
+    in property <string> status;
+    in property <[string]> filters;
+    in property <int> filter;
+    in property <[AppRow]> rows;
+    in property <string> inspect-name;
+    in property <string> inspect-sub;
+    in property <string> inspect-note;
+    in property <image> inspect-icon;
+    in property <bool> inspect-has-icon;
+    in property <string> files-title;
+    in property <[AppFile]> files;
+    in property <string> warning;
+    in property <string> selected-text;
+    in property <string> safe-text;
+    in property <bool> has-selection;
+    callback pick(int);
+    callback toggle(int);
+    callback inspect(int);
+    callback toggle-file(int);
+    callback uninstall();
+
+    if root.loading: VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        MonoText { text: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; font-size: 16px; horizontal-alignment: center; }
+        Text { text: "Looking at your apps…"; color: Theme.text; font-size: 34px; font-weight: 700; horizontal-alignment: center; }
+    }
+
+    if !root.loading: VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 34px;
+        padding-bottom: 146px; // room for the uninstall bar
+        spacing: 0px;
+
+        MonoText { text: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; font-size: 16px; }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 18px;
+            alignment: start;
+            Text { text: root.headline; color: Theme.text; font-size: 60px; font-weight: 800; vertical-alignment: center; }
+            Text { text: "APPLICATIONS & LEFTOVERS"; color: Theme.text; font-family: Theme.mono; font-size: 20px; font-weight: 800; vertical-alignment: center; }
+            Badge { y: (parent.height - self.height) / 2; text: root.badge; fg: Theme.text-dim; bg: #15151b; }
+        }
+        Text { text: root.status; color: Theme.text-dim; font-family: Theme.mono; font-size: 15px; overflow: elide; }
+        HorizontalLayout {
+            padding-top: 20px;
+            padding-bottom: 20px;
+            spacing: 12px;
+            alignment: start;
+            for f[i] in root.filters: FilterTag { text: f; active: i == root.filter; clicked => { root.pick(i); } }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+        Rectangle { height: 18px; }
+
+        HorizontalLayout {
+            spacing: 24px;
+            vertical-stretch: 1;
+            // App list
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                Rectangle {
+                    height: 42px;
+                    border-radius: 6px;
+                    background: #101014;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 18px;
+                        spacing: 14px;
+                        Text { text: "Application Name"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "Last Used"; width: 200px; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; }
+                        Text { text: "Size"; width: 90px; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-alignment: right; }
+                        Text { text: "Action"; width: 104px; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                }
+                ListView {
+                    for r[i] in root.rows: VerticalLayout {
+                        padding-top: 4px;
+                        AppLine { data: r; toggled => { root.toggle(i); } inspect => { root.inspect(i); } }
+                    }
+                }
+            }
+            // Inspector + uninstall bar
+            VerticalLayout {
+                width: 520px;
+                spacing: 16px;
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 50px;
+                            Text { x: 22px; text: "APP INSPECTOR // TARGET: " + root.inspect-name; color: Theme.text; font-family: Theme.mono; font-size: 15px; font-weight: 700; overflow: elide; width: parent.width - 40px; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                        }
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 14px;
+                            HorizontalLayout {
+                                spacing: 16px;
+                                AppIcon { y: (parent.height - self.height) / 2; width: 64px; height: 64px; icon: root.inspect-icon; has-icon: root.inspect-has-icon; name: root.inspect-name; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: root.inspect-name; color: Theme.text; font-size: 22px; font-weight: 700; overflow: elide; }
+                                    Text { text: root.inspect-sub; color: Theme.text-dim; font-family: Theme.mono; font-size: 13px; }
+                                    Text { text: root.inspect-note; color: Theme.text-dim; font-family: Theme.mono; font-size: 13px; }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            Text { text: root.files-title; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; }
+                            ListView {
+                                vertical-stretch: 1;
+                                for f[i] in root.files: FileLine { data: f; toggled => { root.toggle-file(i); } }
+                            }
+                            if root.warning != "": Rectangle {
+                                height: warn.preferred-height + 24px;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+                                background: #101014;
+                                warn := Text { x: 14px; width: parent.width - 28px; text: root.warning; color: Theme.text-dim; font-family: Theme.mono; font-size: 13px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

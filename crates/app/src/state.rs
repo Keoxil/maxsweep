@@ -1,3 +1,4 @@
+use maxsweep_core::apps::{AppInfo, Leftover};
 use maxsweep_core::dupes::DupGroup;
 use maxsweep_core::junk::{JunkEntry, JunkGroup};
 use maxsweep_core::purge::{Mode, Target};
@@ -86,7 +87,49 @@ pub struct AppState {
     pub sw_rows: Vec<SweepTarget>,
     /// A removal waiting for the user to confirm it.
     pub pending: Option<PendingPurge>,
+    /// Apps tab
+    pub apps: Vec<AppEntry>,
+    pub orphans: Vec<(Leftover, bool)>,
+    pub ap_filter: usize,
+    /// Row on screen -> index in `apps` (or in `orphans` for the orphan filter).
+    pub ap_view: Vec<usize>,
+    /// Row shown in the inspector.
+    pub ap_inspected: usize,
 }
+
+/// An installed app and which of its files are ticked.
+pub struct AppEntry {
+    pub info: AppInfo,
+    pub selected: bool,
+    /// [bundle, leftover 0, leftover 1, …]
+    pub files_on: Vec<bool>,
+    pub icon_png: Option<PathBuf>,
+}
+
+impl AppEntry {
+    pub fn new(info: AppInfo) -> Self {
+        let n = info.leftovers.len() + 1;
+        AppEntry { info, selected: false, files_on: vec![true; n], icon_png: None }
+    }
+    /// (path, size, label) for the bundle and each leftover.
+    pub fn files(&self) -> Vec<(PathBuf, u64, &'static str)> {
+        let mut v = vec![(self.info.path.clone(), self.info.size, "Binary App Bundle")];
+        v.extend(self.info.leftovers.iter().map(|l| (l.path.clone(), l.size, l.label)));
+        v
+    }
+    /// Bytes that uninstalling would remove (ticked files only).
+    pub fn chosen_size(&self) -> u64 {
+        self.files().iter().zip(&self.files_on).filter(|(_, on)| **on).map(|(f, _)| f.1).sum()
+    }
+    pub fn unused_days(&self) -> Option<u64> {
+        self.info.last_used.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86_400)
+    }
+}
+
+/// Apps filters (0 = all apps).
+pub const AP_UNUSED: usize = 1;
+pub const AP_ORPHANS: usize = 2;
+pub const AP_HEAVY: usize = 3;
 
 /// What the confirmation dialog will run if the user says yes.
 pub struct PendingPurge {
@@ -172,12 +215,59 @@ impl AppState {
         // A duplicate whose original was removed is no longer a spare copy.
         self.large.retain(|e| e.original.as_ref().map_or(true, |o| !gone(o)));
         self.junk.retain(|e| !removed.contains(&e.0.path));
+        self.apps.retain(|a| !gone(&a.info.path));
+        for a in &mut self.apps {
+            // Leftovers removed on their own (app kept): drop them from the inspector.
+            let keep: Vec<bool> = a.info.leftovers.iter().map(|l| !gone(&l.path)).collect();
+            let mut on = vec![a.files_on[0]];
+            let mut k = keep.iter();
+            a.info.leftovers.retain(|_| *k.next().unwrap());
+            on.extend(a.files_on[1..].iter().zip(&keep).filter(|(_, k)| **k).map(|(o, _)| *o));
+            a.files_on = on;
+        }
+        self.orphans.retain(|o| !gone(&o.0.path));
         if let Some(r) = self.last.as_mut() {
             for &(c, b) in freed_by_cat {
                 let v = &mut r.categories[c.index()];
                 *v = v.saturating_sub(b);
             }
         }
+    }
+
+    /// Rows of the current Apps filter.
+    pub fn ap_rebuild_view(&mut self) {
+        self.ap_view = match self.ap_filter {
+            AP_ORPHANS => (0..self.orphans.len()).collect(),
+            AP_UNUSED => (0..self.apps.len())
+                .filter(|&i| self.apps[i].unused_days().map_or(false, |d| d > 90))
+                .collect(),
+            AP_HEAVY => (0..self.apps.len())
+                .filter(|&i| self.apps[i].info.footprint() >= 1_000_000_000)
+                .collect(),
+            _ => (0..self.apps.len()).collect(),
+        };
+        if self.ap_inspected >= self.ap_view.len() {
+            self.ap_inspected = 0;
+        }
+    }
+
+    /// (selected, unselected) bytes in the Apps tab.
+    pub fn ap_totals(&self) -> (u64, u64) {
+        let mut sel = 0;
+        let mut all = 0;
+        for a in &self.apps {
+            all += a.info.footprint();
+            if a.selected {
+                sel += a.chosen_size();
+            }
+        }
+        for (o, on) in &self.orphans {
+            all += o.size;
+            if *on {
+                sel += o.size;
+            }
+        }
+        (sel, all.saturating_sub(sel))
     }
 
     /// Toggle a Sweep row: a group header ticks/unticks all its folders.

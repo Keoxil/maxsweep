@@ -1,6 +1,7 @@
 //! MaxSweep core: fast parallel disk scanner, categorisation and formatting helpers.
 //! Everything in this crate is read-only. Nothing here deletes files.
 
+pub mod apps;
 pub mod category;
 pub mod disk;
 pub mod dupes;
