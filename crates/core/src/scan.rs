@@ -47,6 +47,9 @@ pub struct ScanResult {
     pub errors: u64,
     pub duration: Duration,
     pub cancelled: bool,
+    /// Files that could have a twin somewhere: (path, size, modified).
+    /// Only regular files ≥ `dup_min_size`, outside packages and /System.
+    pub dup_candidates: Vec<(PathBuf, u64, Option<SystemTime>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +60,8 @@ pub struct ScanOptions {
     pub max_items: usize,
     /// Absolute paths never entered.
     pub skip: Vec<PathBuf>,
+    /// Files smaller than this are never checked for duplicates.
+    pub dup_min_size: u64,
 }
 
 impl Default for ScanOptions {
@@ -77,6 +82,7 @@ impl Default for ScanOptions {
             .iter()
             .map(PathBuf::from)
             .collect(),
+            dup_min_size: 1_000_000,
         }
     }
 }
@@ -105,6 +111,7 @@ struct Shared<'a> {
     home: PathBuf,
     items: Mutex<Vec<Item>>,
     inodes: Mutex<HashSet<(u64, u64)>>,
+    dups: Mutex<Vec<(PathBuf, u64, Option<SystemTime>)>>,
     cats: [AtomicU64; Category::ALL.len()],
 }
 
@@ -117,6 +124,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
         home: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/Users")),
         items: Mutex::new(Vec::new()),
         inodes: Mutex::new(HashSet::new()),
+        dups: Mutex::new(Vec::new()),
         cats: Default::default(),
     };
     let ctx = ctx_for_dir(
@@ -146,6 +154,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
         errors: progress.errors.load(Ordering::Relaxed),
         duration: start.elapsed(),
         cancelled: progress.cancel.load(Ordering::Relaxed),
+        dup_candidates: shared.dups.into_inner().unwrap(),
     }
 }
 
@@ -212,6 +221,9 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
 
     let mut subdirs: Vec<(PathBuf, Ctx)> = Vec::new();
     let mut local_cats = [0u64; Category::ALL.len()];
+    // Duplicates inside app bundles or the OS are not the user's to remove.
+    let dup_ok = !ctx.in_package && ctx.cat != Category::System;
+    let mut local_dups = Vec::new();
     for entry in rd.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
         let path = entry.path();
@@ -251,6 +263,9 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
                 .unwrap_or(ctx.cat)
         };
         local_cats[cat.index()] += alloc;
+        if dup_ok && ft.is_file() && md.len() >= sh.opts.dup_min_size {
+            local_dups.push((path.clone(), md.len(), md.modified().ok()));
+        }
 
         if !ctx.in_package && alloc >= sh.opts.item_threshold {
             sh.items.lock().unwrap().push(Item {
@@ -264,6 +279,9 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
                 accessed: md.accessed().ok(),
             });
         }
+    }
+    if !local_dups.is_empty() {
+        sh.dups.lock().unwrap().append(&mut local_dups);
     }
     for (i, v) in local_cats.iter().enumerate() {
         if *v > 0 {

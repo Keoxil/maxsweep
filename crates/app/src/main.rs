@@ -3,6 +3,7 @@
 
 mod state;
 
+use maxsweep_core::dupes::{find_duplicates, DupGroup, DupProgress};
 use maxsweep_core::{disk, format, scan, Category, Progress, ScanOptions, ScanResult};
 use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use state::AppState;
@@ -18,6 +19,13 @@ slint::include_modules!();
 const MAP_COLUMNS: usize = 84;
 const MAP_ROWS: usize = 7;
 const LIST_LIMIT: usize = 400;
+
+/// Live counters of a running analysis: the scan, then the duplicate search.
+#[derive(Default)]
+struct Live {
+    scan: Progress,
+    dupes: DupProgress,
+}
 
 fn rgb(c: Category) -> Color {
     let (r, g, b) = c.rgb();
@@ -91,8 +99,8 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     set_map(&ui, None);
 
-    let pending: Arc<Mutex<Option<ScanResult>>> = Arc::new(Mutex::new(None));
-    let progress: Rc<RefCell<Option<Arc<Progress>>>> = Rc::new(RefCell::new(None));
+    let pending: Arc<Mutex<Option<(ScanResult, Vec<DupGroup>)>>> = Arc::new(Mutex::new(None));
+    let progress: Rc<RefCell<Option<Arc<Live>>>> = Rc::new(RefCell::new(None));
     let toast_timer = Rc::new(Timer::default());
 
     // Start scan
@@ -104,7 +112,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let poll = Rc::new(Timer::default());
         ui.on_start_scan(move || {
             let ui = ui_weak.unwrap();
-            let p = Arc::new(Progress::default());
+            let p = Arc::new(Live::default());
             *progress.borrow_mut() = Some(p.clone());
             ui.set_scanning(true);
             ui.set_badge("[ SCANNING ]".into());
@@ -118,8 +126,15 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::Builder::new()
                 .name("maxsweep-scan".into())
                 .spawn(move || {
-                    let r = scan(&root, &ScanOptions::default(), &p_t);
-                    *pending_t.lock().unwrap() = Some(r);
+                    let mut r = scan(&root, &ScanOptions::default(), &p_t.scan);
+                    // Second pass over the whole result: identical files anywhere on disk.
+                    let candidates = std::mem::take(&mut r.dup_candidates);
+                    let dups = if r.cancelled {
+                        Vec::new()
+                    } else {
+                        find_duplicates(candidates, &p_t.dupes)
+                    };
+                    *pending_t.lock().unwrap() = Some((r, dups));
                 })
                 .expect("spawn scan thread");
 
@@ -131,26 +146,39 @@ fn main() -> Result<(), slint::PlatformError> {
             poll.start(TimerMode::Repeated, Duration::from_millis(120), move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 if let Some(p) = progress.borrow().as_ref() {
-                    let files = p.files.load(Ordering::Relaxed);
-                    let bytes = p.bytes.load(Ordering::Relaxed);
-                    ui.set_headline(format::size(bytes).into());
-                    ui.set_status(
-                        format!(
-                            "Scanning {} • {} files indexed",
-                            volume_name(),
-                            format::count(files)
-                        )
-                        .into(),
-                    );
+                    let to_hash = p.dupes.to_hash.load(Ordering::Relaxed);
+                    if to_hash > 0 {
+                        let done = p.dupes.hashed.load(Ordering::Relaxed);
+                        ui.set_status(
+                            format!(
+                                "Finding duplicates • {} / {} files compared",
+                                format::count(done),
+                                format::count(to_hash)
+                            )
+                            .into(),
+                        );
+                    } else {
+                        let files = p.scan.files.load(Ordering::Relaxed);
+                        let bytes = p.scan.bytes.load(Ordering::Relaxed);
+                        ui.set_headline(format::size(bytes).into());
+                        ui.set_status(
+                            format!(
+                                "Scanning {} • {} files indexed",
+                                volume_name(),
+                                format::count(files)
+                            )
+                            .into(),
+                        );
+                    }
                 }
-                if let Some(result) = pending.lock().unwrap().take() {
+                if let Some((result, dups)) = pending.lock().unwrap().take() {
                     // Scan finished: stop polling so progress text can't overwrite the result.
                     progress.borrow_mut().take();
                     if let Some(t) = poll_weak.upgrade() {
                         t.stop();
                     }
                     ui.set_scanning(false);
-                    show_result(&ui, &mut state.borrow_mut(), result);
+                    show_result(&ui, &mut state.borrow_mut(), result, &dups);
                     devshot::after_scan(&ui);
                 }
             });
@@ -162,7 +190,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let progress = progress.clone();
         ui.on_cancel_scan(move || {
             if let Some(p) = progress.borrow().as_ref() {
-                p.cancel.store(true, Ordering::Relaxed);
+                p.scan.cancel.store(true, Ordering::Relaxed);
+                p.dupes.cancel.store(true, Ordering::Relaxed);
             }
         });
     }
@@ -257,6 +286,42 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_viz_reveal(move || {
             if let Some((_, path)) = state.borrow().viz_node() {
                 reveal(&path);
+            }
+        });
+    }
+
+    // Large Files: filter chips, select rows, reveal in Finder
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_lf_pick(move |f| {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            st.lf_filter = f as usize;
+            show_large(&ui, &mut st);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_lf_toggle(move |row| {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            let Some(&i) = st.lf_view.get(row as usize) else { return };
+            st.large[i].selected = !st.large[i].selected;
+            let fresh = large_row(&st.large[i]);
+            if let Some(model) = ui.get_lf_rows().as_any().downcast_ref::<VecModel<LargeRow>>() {
+                model.set_row_data(row as usize, fresh);
+            }
+            update_lf_selection(&ui, &st);
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_lf_reveal(move |row| {
+            let st = state.borrow();
+            if let Some(&i) = st.lf_view.get(row as usize) {
+                reveal(&st.large[i].path);
             }
         });
     }
@@ -359,7 +424,7 @@ fn refresh_disk(ui: &AppWindow) -> Option<(u64, u64)> {
     space
 }
 
-fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult) {
+fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult, dups: &[DupGroup]) {
     refresh_disk(ui);
     let scanned: u64 = r.categories.iter().sum();
     ui.set_scanned(true);
@@ -380,8 +445,10 @@ fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult) {
     }
     ui.set_status(status.into());
     set_map(ui, Some(&r));
+    st.load_large(&r.items, dups);
     st.load(r, LIST_LIMIT);
     show_viz(ui, st);
+    show_large(ui, st);
     ui.set_sort_label(st.sort.label().into());
     ui.set_items(build_rows(st));
     update_selection(ui, st);
@@ -572,4 +639,82 @@ fn show_viz(ui: &AppWindow, st: &mut AppState) {
     ui.set_viz_tiles(ModelRc::new(VecModel::from(tiles)));
     ui.set_viz_dirs(ModelRc::new(VecModel::from(dirs)));
     st.viz_targets = entries.iter().map(|e| e.3).collect();
+}
+
+// ---------------------------------------------------------------- Large Files
+
+/// Fill the Large Files tab: chip totals, the rows of the current filter, purge bar.
+fn show_large(ui: &AppWindow, st: &mut AppState) {
+    let chip_colors = [None, Some(Category::Video), Some(Category::AiModels), Some(Category::AppData), Some(Category::Images)];
+    let chips: Vec<Chip> = state::LF_FILTERS
+        .iter()
+        .enumerate()
+        .map(|(f, label)| {
+            let total: u64 = st.large.iter().filter(|e| e.in_filter(f)).map(|e| e.size).sum();
+            Chip {
+                label: (*label).into(),
+                total: format::size(total).into(),
+                color: chip_colors[f].map(rgb).unwrap_or_default(),
+                dot: chip_colors[f].is_some(),
+            }
+        })
+        .collect();
+
+    let f = st.lf_filter;
+    st.lf_view = (0..st.large.len()).filter(|&i| st.large[i].in_filter(f)).collect();
+    let rows: Vec<LargeRow> = st.lf_view.iter().map(|&i| large_row(&st.large[i])).collect();
+
+    let shown: u64 = st.lf_view.iter().map(|&i| st.large[i].size).sum();
+    let dup_groups = st.large.iter().filter(|e| e.original.is_some()).count();
+    ui.set_lf_headline(format::size(shown).into());
+    ui.set_lf_badge(if f == 4 { "[ DUPLICATES FOUND ]" } else { "[ LARGE FILES DETECTED ]" }.into());
+    ui.set_lf_status(
+        if f == 4 {
+            format!(
+                "{} spare copies • keeping the oldest copy of each • APFS clones may free less",
+                format::count(dup_groups as u64)
+            )
+        } else {
+            format!(
+                "{} files over 50 MB • Filter: {} • Select files to purge",
+                format::count(rows.len() as u64),
+                state::LF_FILTERS[f]
+            )
+        }
+        .into(),
+    );
+    ui.set_lf_chips(ModelRc::new(VecModel::from(chips)));
+    ui.set_lf_chip(f as i32);
+    ui.set_lf_rows(ModelRc::new(VecModel::from(rows)));
+    update_lf_selection(ui, st);
+}
+
+fn large_row(e: &state::LargeEntry) -> LargeRow {
+    let days = e
+        .used
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs_f32() / 86_400.0)
+        .unwrap_or(365.0);
+    let folder = match &e.original {
+        Some(orig) => format!("copy of {}", format::tilde(orig)),
+        None => e.path.parent().map(format::tilde).unwrap_or_default(),
+    };
+    LargeRow {
+        name: e.name.clone().into(),
+        kind: e.kind.into(),
+        folder: folder.into(),
+        age: format::age(e.used).into(),
+        size: format::size(e.size).into(),
+        recency: (1.0 - days / 365.0).clamp(0.0, 1.0),
+        color: rgb(e.category),
+        selected: e.selected,
+        icon: icon_for(e.kind, e.category).into(),
+    }
+}
+
+fn update_lf_selection(ui: &AppWindow, st: &AppState) {
+    let (sel, safe) = st.lf_totals();
+    ui.set_lf_selected_text(format!("{} SELECTED FOR PURGE", format::size(sel).to_uppercase()).into());
+    ui.set_lf_safe_text(format!("{} SAFE", format::size(safe).to_uppercase()).into());
+    ui.set_lf_has_selection(sel > 0);
 }

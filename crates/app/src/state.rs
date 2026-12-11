@@ -1,5 +1,7 @@
-use maxsweep_core::{Item, Node, ScanResult};
+use maxsweep_core::dupes::DupGroup;
+use maxsweep_core::{Category, Item, Node, ScanResult};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SortMode {
@@ -31,6 +33,37 @@ pub struct Entry {
     pub selected: bool,
 }
 
+/// One line of the Large Files tab: a big file, or a spare copy of a duplicate.
+pub struct LargeEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: &'static str,
+    pub category: Category,
+    pub size: u64,
+    /// Most recent of last access / last change.
+    pub used: Option<SystemTime>,
+    /// For a duplicate: the copy we suggest keeping.
+    pub original: Option<PathBuf>,
+    pub selected: bool,
+}
+
+/// Large Files filters, in chip order.
+pub const LF_FILTERS: [&str; 5] =
+    ["All", "Videos & Screenflows", "AI Models & Weights", "Disk Images & Archives", "Duplicates"];
+
+impl LargeEntry {
+    pub fn in_filter(&self, f: usize) -> bool {
+        match f {
+            0 => self.original.is_none(),
+            1 => self.original.is_none() && (self.category == Category::Video || self.kind == "Project"),
+            2 => self.original.is_none() && self.category == Category::AiModels,
+            3 => self.original.is_none()
+                && matches!(self.kind, "Disk Image" | "Archive" | "Virtual Machine"),
+            _ => self.original.is_some(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
     pub items: Vec<Entry>,
@@ -40,6 +73,11 @@ pub struct AppState {
     pub viz_path: Vec<usize>,
     /// Visualizer: which child each tile/row opens (None = not a folder).
     pub viz_targets: Vec<Option<usize>>,
+    /// Large Files: every big file plus spare duplicate copies.
+    pub large: Vec<LargeEntry>,
+    pub lf_filter: usize,
+    /// Large Files: row on screen -> index in `large`.
+    pub lf_view: Vec<usize>,
 }
 
 impl AppState {
@@ -49,6 +87,53 @@ impl AppState {
         self.last = Some(r);
         self.viz_path.clear();
         self.apply_sort();
+    }
+
+    /// Fill the Large Files list from the scan items and the duplicate groups.
+    pub fn load_large(&mut self, items: &[Item], dups: &[DupGroup]) {
+        let used = |a: Option<SystemTime>, b: Option<SystemTime>| a.max(b);
+        let mut large: Vec<LargeEntry> = items
+            .iter()
+            .map(|it| LargeEntry {
+                path: it.path.clone(),
+                name: it.name.clone(),
+                kind: it.kind,
+                category: it.category,
+                size: it.size,
+                used: used(it.accessed, it.modified),
+                original: None,
+                selected: false,
+            })
+            .collect();
+        for g in dups {
+            let keep = g.files[0].0.clone();
+            for (p, m) in &g.files[1..] {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                large.push(LargeEntry {
+                    kind: "Duplicate",
+                    category: maxsweep_core::category::category_for_extension(
+                        &maxsweep_core::category::extension(&name).unwrap_or_default(),
+                    )
+                    .unwrap_or(Category::Other),
+                    name,
+                    path: p.clone(),
+                    size: g.size,
+                    used: *m,
+                    original: Some(keep.clone()),
+                    selected: false,
+                });
+            }
+        }
+        large.sort_by(|a, b| b.size.cmp(&a.size));
+        self.large = large;
+        self.lf_filter = 0;
+    }
+
+    /// (selected bytes, unselected bytes) in the Large Files list (current filter).
+    pub fn lf_totals(&self) -> (u64, u64) {
+        self.lf_view.iter().map(|&i| &self.large[i]).fold((0, 0), |(s, k), e| {
+            if e.selected { (s + e.size, k) } else { (s, k + e.size) }
+        })
     }
 
     /// The folder the Visualizer is showing, and its path on disk.

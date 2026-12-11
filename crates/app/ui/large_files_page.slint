@@ -1,0 +1,232 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MonoText, Badge, CheckBox, FileIcon, OutlineButton } from "components.slint";
+
+// A filter button: "Videos & Screenflows  113 GB"
+export struct Chip {
+    label: string,
+    total: string,
+    color: color,
+    dot: bool,
+}
+
+// One file in the table.
+export struct LargeRow {
+    name: string,
+    kind: string,
+    folder: string,
+    age: string,
+    size: string,
+    recency: float, // 1 = used today, 0 = untouched for a year or more
+    color: color,
+    selected: bool,
+    icon: string,
+}
+
+component FilterChip inherits Rectangle {
+    in property <Chip> data;
+    in property <bool> active;
+    callback clicked();
+    height: 46px;
+    width: row.preferred-width + 30px;
+    border-radius: 7px;
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? #8a8a98 : Theme.border-strong;
+    background: active ? #15151b : touch.has-hover ? Theme.panel-2 : transparent;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        if data.dot: Rectangle {
+            width: 10px;
+            height: 10px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: data.color;
+        }
+        Text { text: data.label; color: Theme.text; font-size: 16px; vertical-alignment: center; }
+        Rectangle {
+            width: total.preferred-width + 14px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: #1e1e25;
+            total := Text { text: data.total; color: Theme.text-dim; font-size: 13px; }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Column widths shared by the header and the rows.
+global Cols {
+    out property <length> check: 30px;
+    out property <length> icon: 34px;
+    out property <length> kind: 150px;
+    out property <length> path: 240px;
+    out property <length> age: 130px;
+    out property <length> size: 100px;
+    out property <length> action: 100px;
+}
+
+component LargeLine inherits Rectangle {
+    in property <LargeRow> data;
+    callback toggled();
+    callback reveal();
+    height: 80px;
+    HorizontalLayout {
+        padding-right: 16px;
+        spacing: 16px;
+        Rectangle {
+            width: Cols.check;
+            CheckBox { checked: data.selected; toggled => { root.toggled(); } }
+        }
+        Rectangle { width: Cols.icon; FileIcon { icon: data.icon; } }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 2;
+            min-width: 0px;
+            preferred-width: 0px; // share space by stretch, not by name length
+            Text {
+                text: data.name;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                overflow: elide;
+                TouchArea { mouse-cursor: pointer; double-clicked => { root.reveal(); } }
+            }
+            Text { text: data.folder; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; overflow: elide; }
+        }
+        Text { width: Cols.kind; text: data.kind; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; overflow: elide; }
+        Text { width: Cols.path; text: data.folder; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; overflow: elide; }
+        // Last accessed: a full bar means it was used today.
+        Rectangle {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 5px;
+                border-radius: 2.5px;
+                background: Theme.track;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * max(0.03, data.recency);
+                    border-radius: 2.5px;
+                    background: data.color;
+                }
+            }
+        }
+        Text { width: Cols.age; text: data.age; color: Theme.muted; font-family: Theme.mono; font-size: 14px; letter-spacing: 1px; horizontal-alignment: right; vertical-alignment: center; }
+        Text { width: Cols.size; text: data.size; color: Theme.text; font-family: Theme.mono; font-size: 16px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+        HorizontalLayout {
+            width: Cols.action;
+            alignment: end;
+            OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: data.selected ? "REMOVE" : "KEEP";
+                fg: data.selected ? Theme.danger : Theme.text-dim;
+                stroke: data.selected ? #5a1f2b : Theme.border-strong;
+                fill: data.selected ? Theme.danger-bg : transparent;
+                clicked => { root.toggled(); }
+            }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+}
+
+export component LargeFilesPage inherits Rectangle {
+    in property <bool> scanned;
+    in property <string> headline;
+    in property <string> badge;
+    in property <string> status;
+    in property <[Chip]> chips;
+    in property <int> active-chip;
+    in property <[LargeRow]> rows;
+    callback pick-chip(int);
+    callback toggle-row(int);
+    callback reveal-row(int);
+    callback go-scan();
+
+    if !root.scanned: VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        MonoText { text: "DRIVE SCAN & VISUALIZER // BULK STORAGE & DUPLICATES"; font-size: 16px; horizontal-alignment: center; }
+        Text { text: "Scan your whole drive to find big files and duplicates"; color: Theme.text; font-size: 34px; font-weight: 700; horizontal-alignment: center; }
+        HorizontalLayout {
+            alignment: center;
+            OutlineButton { text: "GO TO SCAN"; fg: Theme.accent; stroke: Theme.accent; clicked => { root.go-scan(); } }
+        }
+    }
+
+    if root.scanned: VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 34px;
+        padding-bottom: 146px; // room for the purge bar
+        spacing: 0px;
+
+        MonoText { text: "DRIVE SCAN & VISUALIZER // BULK STORAGE & DUPLICATES"; font-size: 16px; }
+
+        HorizontalLayout {
+            padding-top: 6px;
+            padding-bottom: 20px;
+            spacing: 22px;
+            Text { text: root.headline; color: Theme.text; font-size: 64px; font-weight: 800; vertical-alignment: center; }
+            Badge { y: (parent.height - self.height) / 2; text: root.badge; }
+            Text {
+                text: root.status;
+                color: Theme.text-dim;
+                font-family: Theme.mono;
+                font-size: 16px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: start;
+            padding-bottom: 22px;
+            for c[i] in root.chips: FilterChip {
+                data: c;
+                active: i == root.active-chip;
+                clicked => { root.pick-chip(i); }
+            }
+        }
+
+        // Table header
+        Rectangle {
+            height: 48px;
+            background: #101014;
+            HorizontalLayout {
+                padding-right: 16px;
+                spacing: 16px;
+                Rectangle { width: Cols.check; }
+                Rectangle { width: Cols.icon; }
+                Text { text: "File Name"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; }
+                Text { width: Cols.kind; text: "Type"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; }
+                Text { width: Cols.path; text: "Path"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; }
+                Text { text: "Last Accessed"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; }
+                Rectangle { width: Cols.age; }
+                Text { width: Cols.size; text: "Size"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-alignment: right; }
+                Text { width: Cols.action; text: "Action"; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-alignment: right; }
+            }
+        }
+
+        if root.rows.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text { text: "Nothing in this filter."; color: Theme.muted; font-family: Theme.mono; font-size: 15px; }
+        }
+        if root.rows.length > 0: ListView {
+            vertical-stretch: 1;
+            for r[i] in root.rows: LargeLine {
+                data: r;
+                toggled => { root.toggle-row(i); }
+                reveal => { root.reveal-row(i); }
+            }
+        }
+    }
+}

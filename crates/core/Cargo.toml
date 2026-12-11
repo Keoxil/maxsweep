@@ -8,3 +8,4 @@ license.workspace = true
 rayon = "1.12"
 libc = "0.2"
 dirs = "7"
+blake3 = "1.8.9"

@@ -2,8 +2,9 @@ import { Theme } from "theme.slint";
 import { MonoText, PurgeButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
 import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
+import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
 
-export { ItemRow, LegendEntry, Cell, Tile, DirRow }
+export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -91,6 +92,16 @@ export component AppWindow inherits Window {
     in property <bool> viz-can-up;
     in property <[Tile]> viz-tiles;
     in property <[DirRow]> viz-dirs;
+    // Large Files tab
+    in property <string> lf-headline;
+    in property <string> lf-badge;
+    in property <string> lf-status;
+    in property <[Chip]> lf-chips;
+    in property <int> lf-chip;
+    in property <[LargeRow]> lf-rows;
+    in property <string> lf-selected-text: "0 B SELECTED FOR PURGE";
+    in property <string> lf-safe-text;
+    in property <bool> lf-has-selection;
     // Leave room for the real macOS traffic lights drawn over our title bar.
     in property <length> titlebar-inset: 84px;
 
@@ -103,6 +114,9 @@ export component AppWindow inherits Window {
     callback viz-open(int);
     callback viz-up();
     callback viz-reveal();
+    callback lf-pick(int);
+    callback lf-toggle(int);
+    callback lf-reveal(int);
 
     VerticalLayout {
         // Title bar + tabs
@@ -181,12 +195,24 @@ export component AppWindow inherits Window {
                 reveal-folder => { root.viz-reveal(); }
                 go-scan => { root.active-tab = 0; }
             }
-            if root.active-tab == 2: ComingSoon { title: "DRIVE SCAN & VISUALIZER // BULK STORAGE & DUPLICATES"; step: "step 2"; }
+            if root.active-tab == 2: LargeFilesPage {
+                scanned: root.scanned;
+                headline: root.lf-headline;
+                badge: root.lf-badge;
+                status: root.lf-status;
+                chips: root.lf-chips;
+                active-chip: root.lf-chip;
+                rows: root.lf-rows;
+                pick-chip(i) => { root.lf-pick(i); }
+                toggle-row(i) => { root.lf-toggle(i); }
+                reveal-row(i) => { root.lf-reveal(i); }
+                go-scan => { root.active-tab = 0; }
+            }
             if root.active-tab == 3: ComingSoon { title: "DRIVE SCAN & PURGE // REVIEW & CONFIRM"; step: "step 3"; }
             if root.active-tab == 4: ComingSoon { title: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; step: "step 3"; }
 
             // Floating purge bar
-            if root.active-tab == 0 && root.scanned: Rectangle {
+            if (root.active-tab == 0 || root.active-tab == 2) && root.scanned: Rectangle {
                 x: parent.width - self.width - 36px;
                 y: parent.height - self.height - 30px;
                 width: bar.preferred-width;
@@ -206,16 +232,16 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         HorizontalLayout {
                             spacing: 14px;
-                            Text { text: root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 2 ? root.lf-selected-text : root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                             Text { text: "•"; color: Theme.muted; font-size: 18px; }
-                            Text { text: root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 2 ? root.lf-safe-text : root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                         }
                         MonoText { text: "[ EXECUTE PURGE PROTOCOL ]"; font-size: 14px; }
                     }
                     PurgeButton {
                         y: (parent.height - self.height) / 2;
                         text: "SWEEP SELECTED ITEMS";
-                        enabled: root.has-selection;
+                        enabled: root.active-tab == 2 ? root.lf-has-selection : root.has-selection;
                         clicked => { root.sweep(); }
                     }
                 }
