@@ -1,5 +1,6 @@
 use maxsweep_core::dupes::DupGroup;
 use maxsweep_core::junk::{JunkEntry, JunkGroup};
+use maxsweep_core::purge::{Mode, Target};
 use maxsweep_core::{Category, Item, Node, ScanResult};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -83,6 +84,16 @@ pub struct AppState {
     pub junk: Vec<(JunkEntry, bool)>,
     /// Sweep: what each row on screen is.
     pub sw_rows: Vec<SweepTarget>,
+    /// A removal waiting for the user to confirm it.
+    pub pending: Option<PendingPurge>,
+}
+
+/// What the confirmation dialog will run if the user says yes.
+pub struct PendingPurge {
+    pub targets: Vec<Target>,
+    /// Category of each target, to update the map afterwards.
+    pub cats: Vec<Category>,
+    pub mode: Mode,
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +161,23 @@ impl AppState {
                 (e, on)
             })
             .collect();
+    }
+
+    /// Drop removed paths from every list. When space was really freed
+    /// (`freed_by_cat`), take it off the map totals too.
+    pub fn forget(&mut self, removed: &[PathBuf], freed_by_cat: &[(Category, u64)]) {
+        let gone = |p: &PathBuf| removed.iter().any(|r| p.starts_with(r));
+        self.items.retain(|e| !gone(&e.item.path));
+        self.large.retain(|e| !gone(&e.path));
+        // A duplicate whose original was removed is no longer a spare copy.
+        self.large.retain(|e| e.original.as_ref().map_or(true, |o| !gone(o)));
+        self.junk.retain(|e| !removed.contains(&e.0.path));
+        if let Some(r) = self.last.as_mut() {
+            for &(c, b) in freed_by_cat {
+                let v = &mut r.categories[c.index()];
+                *v = v.saturating_sub(b);
+            }
+        }
     }
 
     /// Toggle a Sweep row: a group header ticks/unticks all its folders.

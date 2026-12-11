@@ -4,6 +4,8 @@
 mod state;
 
 use maxsweep_core::dupes::{find_duplicates, DupGroup, DupProgress};
+use maxsweep_core::junk::JunkGroup;
+use maxsweep_core::purge::{purge, Mode, Report, Target};
 use maxsweep_core::{disk, format, scan, Category, Progress, ScanOptions, ScanResult};
 use slint::{Color, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use state::AppState;
@@ -250,18 +252,114 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Sweep: deletion arrives in step 3. Read-only for now.
-    {
-        let ui_weak = ui.as_weak();
+    // Removing things: build the list, ask, then run it in the background.
+    let toast: Rc<dyn Fn(&AppWindow, String)> = {
         let toast_timer = toast_timer.clone();
-        ui.on_sweep(move || {
-            let ui = ui_weak.unwrap();
-            ui.set_toast("Deleting arrives in the next step. Nothing was deleted.".into());
+        Rc::new(move |ui: &AppWindow, msg: String| {
+            ui.set_toast(msg.into());
             let ui_weak = ui.as_weak();
-            toast_timer.start(TimerMode::SingleShot, Duration::from_millis(2800), move || {
+            toast_timer.start(TimerMode::SingleShot, Duration::from_millis(4200), move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_toast(SharedString::new());
                 }
+            });
+        })
+    };
+    {
+        // Purge bar on the Scan and Large Files tabs: always to the Trash.
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sweep(move || {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            let picked: Vec<(PathBuf, u64, Category)> = if ui.get_active_tab() == 2 {
+                st.large.iter().filter(|e| e.selected).map(|e| (e.path.clone(), e.size, e.category)).collect()
+            } else {
+                st.items.iter().filter(|e| e.selected).map(|e| (e.item.path.clone(), e.item.size, e.item.category)).collect()
+            };
+            let targets = picked
+                .iter()
+                .map(|(p, size, _)| Target { path: p.clone(), contents_only: false, size: *size, keep: vec![] })
+                .collect();
+            let cats = picked.iter().map(|x| x.2).collect();
+            ask(&ui, &mut st, targets, cats, Mode::Trash);
+        });
+    }
+    {
+        // EXECUTE PURGE on the Sweep tab: Trash or delete for good, as chosen.
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sw_execute(move || {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            let mode = if ui.get_sw_mode() == 1 { Mode::Permanent } else { Mode::Trash };
+            let mut targets = Vec::new();
+            let mut cats = Vec::new();
+            for (e, _) in st.junk.iter().filter(|e| e.1) {
+                // Cache folders are emptied; node_modules folders go as a whole.
+                let whole = e.path.ends_with("node_modules");
+                // Every other listed folder inside this one is handled on its own
+                // (or was unticked), so emptying this one must not touch it.
+                let keep = st
+                    .junk
+                    .iter()
+                    .map(|(o, _)| o.path.clone())
+                    .filter(|p| p != &e.path && p.starts_with(&e.path))
+                    .collect();
+                targets.push(Target { path: e.path.clone(), contents_only: !whole, size: e.size, keep });
+                cats.push(if whole || e.group == JunkGroup::PackageManagers || e.group == JunkGroup::Developer {
+                    Category::Development
+                } else {
+                    Category::AppData
+                });
+            }
+            ask(&ui, &mut st, targets, cats, mode);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_confirm_no(move || {
+            ui_weak.unwrap().set_confirm_open(false);
+            state.borrow_mut().pending = None;
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let toast = toast.clone();
+        let poll = Rc::new(Timer::default());
+        ui.on_confirm_yes(move || {
+            let ui = ui_weak.unwrap();
+            ui.set_confirm_open(false);
+            let Some(job) = state.borrow_mut().pending.take() else { return };
+            let n = job.targets.len();
+            toast(
+                &ui,
+                match job.mode {
+                    Mode::Trash => format!("Moving {n} items to the Trash…"),
+                    Mode::Permanent => format!("Deleting {n} items…"),
+                },
+            );
+            let done: Arc<Mutex<Option<Report>>> = Arc::new(Mutex::new(None));
+            let done_t = done.clone();
+            let targets = job.targets.clone();
+            let mode = job.mode;
+            std::thread::spawn(move || {
+                let r = purge(&targets, mode, &dirs_home());
+                *done_t.lock().unwrap() = Some(r);
+            });
+            let ui_weak = ui.as_weak();
+            let state = state.clone();
+            let toast = toast.clone();
+            let poll_weak = Rc::downgrade(&poll);
+            poll.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+                let Some(report) = done.lock().unwrap().take() else { return };
+                if let Some(t) = poll_weak.upgrade() {
+                    t.stop();
+                }
+                let Some(ui) = ui_weak.upgrade() else { return };
+                finish_purge(&ui, &mut state.borrow_mut(), &job, &report, &*toast);
             });
         });
     }
@@ -365,7 +463,7 @@ fn main() -> Result<(), slint::PlatformError> {
 ///   MAXSWEEP_SNAPSHOT=out.png    save a picture of the window after the scan, then quit
 mod devshot {
     use super::AppWindow;
-    use slint::{ComponentHandle, Timer};
+    use slint::{ComponentHandle, Model, Timer};
     use std::time::Duration;
 
     pub fn maybe_autoscan(ui: &AppWindow) {
@@ -393,6 +491,26 @@ mod devshot {
         // MAXSWEEP_TAB=1 jumps to the Visualizer once the scan is done.
         if let Some(tab) = std::env::var("MAXSWEEP_TAB").ok().and_then(|t| t.parse().ok()) {
             ui.set_active_tab(tab);
+        }
+        // MAXSWEEP_DEMO_PURGE=1 ticks every Large File and moves it to the Trash, but
+        // ONLY when the scanned folder is a throwaway folder named maxsweep-playground.
+        if std::env::var_os("MAXSWEEP_DEMO_PURGE").is_some() {
+            let root = super::scan_root();
+            if root.file_name().map_or(false, |n| n == "maxsweep-playground") {
+                ui.set_active_tab(2);
+                for i in 0..ui.get_lf_rows().row_count() {
+                    ui.invoke_lf_toggle(i as i32);
+                }
+                ui.invoke_sweep();
+                ui.invoke_confirm_yes();
+            } else {
+                eprintln!("MaxSweep: demo purge refused outside maxsweep-playground");
+            }
+        }
+        // MAXSWEEP_DEMO_CONFIRM=1 opens the "delete for good" dialog (never answers it).
+        if std::env::var_os("MAXSWEEP_DEMO_CONFIRM").is_some() {
+            ui.set_sw_mode(1);
+            ui.invoke_sw_execute();
         }
         let Some(out) = std::env::var_os("MAXSWEEP_SNAPSHOT") else { return };
         let ui_weak = ui.as_weak();
@@ -622,14 +740,14 @@ fn set_map(ui: &AppWindow, cats: Option<&[u64; Category::ALL.len()]>, stage: Map
     bottom.push(LegendEntry {
         label: grey_name.into(),
         value: format::size(unscanned).into(),
-        color: Color::from_rgb_u8(0x1c, 0x1c, 0x22),
+        color: Color::from_rgb_u8(0x18, 0x18, 0x1d),
         outline: false,
         hatch: true,
     });
     bottom.push(LegendEntry {
         label: "Free Space".into(),
         value: format::size(avail).into(),
-        color: Color::from_argb_u8(0, 0, 0, 0),
+        color: Color::from_rgb_u8(0x13, 0x13, 0x17),
         outline: true,
         hatch: false,
     });
@@ -887,4 +1005,84 @@ fn show_sweep(ui: &AppWindow, st: &mut AppState) {
     ui.set_sw_count_text(format!("{} OF {} LOCATIONS SELECTED", n_sel, st.junk.len()).into());
     ui.set_sw_keep_text(format!("{} of caches & junk left untouched", format::size(found - selected)).into());
     ui.set_sw_has_selection(selected > 0);
+}
+
+// ---------------------------------------------------------------- Removing
+
+/// Open the confirmation dialog for `targets`. Nothing happens until "yes".
+fn ask(ui: &AppWindow, st: &mut AppState, targets: Vec<Target>, cats: Vec<Category>, mode: Mode) {
+    if targets.is_empty() {
+        return;
+    }
+    let total: u64 = targets.iter().map(|t| t.size).sum();
+    let n = targets.len();
+    let sample: Vec<String> = targets.iter().take(4).map(|t| format::tilde(&t.path)).collect();
+    let more = if n > 4 { format!("\n…and {} more", n - 4) } else { String::new() };
+    let list = format!("{}{}", sample.join("\n"), more);
+    match mode {
+        Mode::Trash => {
+            ui.set_confirm_title(format!("Move {n} items ({}) to the Trash?", format::size(total)).into());
+            ui.set_confirm_body(
+                format!("{list}\n\nYou can put them back from the Trash. The space is freed when you empty it.").into(),
+            );
+            ui.set_confirm_yes_text("MOVE TO TRASH".into());
+            ui.set_confirm_danger(false);
+        }
+        Mode::Permanent => {
+            ui.set_confirm_title(format!("Delete {n} items ({}) for good?", format::size(total)).into());
+            ui.set_confirm_body(format!("{list}\n\nThis cannot be undone.").into());
+            ui.set_confirm_yes_text("DELETE FOR GOOD".into());
+            ui.set_confirm_danger(true);
+        }
+    }
+    st.pending = Some(state::PendingPurge { targets, cats, mode });
+    ui.set_confirm_open(true);
+}
+
+/// After a purge: update lists, map and totals, and say what happened.
+fn finish_purge(
+    ui: &AppWindow,
+    st: &mut AppState,
+    job: &state::PendingPurge,
+    r: &Report,
+    toast: &dyn Fn(&AppWindow, String),
+) {
+    // Only deleting for good frees space right away; the Trash keeps it until emptied.
+    let freed_by_cat: Vec<(Category, u64)> = if job.mode == Mode::Permanent {
+        job.targets
+            .iter()
+            .zip(&job.cats)
+            .filter(|(t, _)| r.removed.contains(&t.path))
+            .map(|(t, c)| (*c, t.size))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    st.forget(&r.removed, &freed_by_cat);
+    if let Some(res) = st.last.as_ref() {
+        let cats = res.categories;
+        set_map(ui, Some(&cats), MapStage::Done);
+    }
+    refresh_disk(ui);
+    st.apply_sort();
+    ui.set_items(build_rows(st));
+    update_selection(ui, st);
+    show_large(ui, st);
+    show_sweep(ui, st);
+
+    let n = r.removed.len();
+    let mut msg = match job.mode {
+        Mode::Trash => format!("Moved {n} items ({}) to the Trash", format::size(r.freed)),
+        Mode::Permanent => format!("Deleted {n} items • {} freed", format::size(r.freed)),
+    };
+    if !r.failed.is_empty() {
+        msg.push_str(&format!(" • {} could not be removed", r.failed.len()));
+    }
+    if !r.skipped.is_empty() {
+        msg.push_str(&format!(" • {} protected, skipped", r.skipped.len()));
+    }
+    for (p, e) in &r.failed {
+        eprintln!("MaxSweep: could not remove {}: {e}", p.display());
+    }
+    toast(ui, msg);
 }

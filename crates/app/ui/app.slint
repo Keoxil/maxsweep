@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { MonoText, PurgeButton } from "components.slint";
+import { MonoText, PurgeButton, OutlineButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
 import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
 import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
@@ -39,6 +39,49 @@ component Tab inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// Modal confirmation shown before anything is removed.
+component ConfirmDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> yes-text;
+    in property <bool> danger;
+    callback yes();
+    callback no();
+    background: #000000b0;
+    // Swallow clicks so nothing behind the dialog can be pressed.
+    TouchArea { clicked => { root.no(); } }
+    Rectangle {
+        width: 560px;
+        height: box.preferred-height;
+        border-radius: 12px;
+        background: #121217;
+        border-width: 1px;
+        border-color: root.danger ? #5a1f2b : Theme.border-strong;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #000000d0;
+        TouchArea {} // clicks inside the box don't close it
+        box := VerticalLayout {
+            padding: 30px;
+            spacing: 16px;
+            Text { text: root.title; color: root.danger ? Theme.danger : Theme.text; font-size: 24px; font-weight: 800; wrap: word-wrap; }
+            Text { text: root.body; color: Theme.text-dim; font-size: 15px; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                padding-top: 8px;
+                OutlineButton { text: "CANCEL"; clicked => { root.no(); } }
+                OutlineButton {
+                    text: root.yes-text;
+                    fg: root.danger ? Theme.danger : #0d0d12;
+                    stroke: root.danger ? Theme.danger : #e8e8ee;
+                    fill: root.danger ? Theme.danger-bg : #e8e8ee;
+                    clicked => { root.yes(); }
+                }
+            }
+        }
     }
 }
 
@@ -87,6 +130,12 @@ export component AppWindow inherits Window {
     in property <string> safe-text;
     in property <bool> has-selection;
     in property <string> toast;
+    // Confirmation dialog
+    in property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> confirm-yes-text;
+    in property <bool> confirm-danger;
     // Visualizer tab
     in property <string> viz-name;
     in property <string> viz-path;
@@ -126,6 +175,9 @@ export component AppWindow inherits Window {
     callback toggle-item(int);
     callback reveal-item(int);
     callback sweep();
+    callback sw-execute();
+    callback confirm-yes();
+    callback confirm-no();
     callback viz-open(int);
     callback viz-up();
     callback viz-reveal();
@@ -243,7 +295,7 @@ export component AppWindow inherits Window {
                 toggle(i) => { root.sw-toggle(i); }
                 reveal(i) => { root.sw-reveal(i); }
                 set-mode(m) => { root.sw-mode = m; }
-                execute => { root.sweep(); }
+                execute => { root.sw-execute(); }
                 go-scan => { root.active-tab = 0; }
             }
             if root.active-tab == 4: ComingSoon { title: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; step: "step 3"; }
@@ -299,5 +351,17 @@ export component AppWindow inherits Window {
                 toast-text := Text { text: root.toast; color: Theme.text; font-family: Theme.mono; font-size: 14px; }
             }
         }
+    }
+
+    // Covers the whole window, title bar included.
+    if root.confirm-open: ConfirmDialog {
+        width: root.width;
+        height: root.height;
+        title: root.confirm-title;
+        body: root.confirm-body;
+        yes-text: root.confirm-yes-text;
+        danger: root.confirm-danger;
+        yes => { root.confirm-yes(); }
+        no => { root.confirm-no(); }
     }
 }

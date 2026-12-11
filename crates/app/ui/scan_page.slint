@@ -18,24 +18,9 @@ export struct LegendEntry {
     value: string,
     color: color,
     outline: bool,
-    hatch: bool, // striped swatch = used but not scanned
+    hatch: bool, // swatch for space without a category (used, not scanned)
 }
 
-// Diagonal stripes: the look of "used, but not scanned" space.
-component Hatch inherits Rectangle {
-    in property <color> ink: #4a4a57;
-    clip: true;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 12;
-        viewbox-height: 12;
-        stroke: root.ink;
-        stroke-width: 1.4px;
-        fill: transparent;
-        commands: "M-3 3 L3 -3 M-3 9 L9 -3 M-3 15 L15 -3 M3 15 L15 3 M9 15 L15 9";
-    }
-}
 
 // kind: 0 = category colour, 1 = used but not scanned, 2 = free space
 export struct Cell {
@@ -55,11 +40,9 @@ component Legend inherits HorizontalLayout {
             height: 14px;
             y: (parent.height - self.height) / 2;
             border-radius: 3px;
-            background: e.outline ? transparent : e.hatch ? #1c1c22 : e.color;
-            border-width: e.outline ? 1px : 0px;
-            border-color: Theme.muted;
-            clip: true;
-            if e.hatch: Hatch { ink: #6a6a78; }
+            background: e.color;
+            border-width: e.outline || e.hatch ? 1px : 0px;
+            border-color: #2a2a32;
         }
         Text { text: e.label; color: Theme.text; font-family: Theme.mono; font-size: 14px; vertical-alignment: center; }
         Text { text: e.value; color: Theme.muted; font-family: Theme.mono; font-size: 14px; vertical-alignment: center; }
@@ -95,21 +78,19 @@ component DiskMap inherits Rectangle {
         border-radius: 3px;
         background: c.kind == 0
             ? @linear-gradient(180deg, c.color.brighter(hovered ? 45% : 18%) 0%, c.color.brighter(hovered ? 25% : 0%) 55%, c.color.darker(14%) 100%)
+            // Everything without a category shares one dark tone (a hair lighter when used).
             : c.kind == 1
-                ? (hovered ? #26262e : #1c1c22)
-                : (hovered ? #16161c : transparent);
-        border-width: c.kind == 2 ? 1px : 0px;
-        border-color: hovered ? #3a3a44 : #1e1e25;
+                ? (hovered ? #24242c : #18181d)
+                : (hovered ? #202027 : #131317);
+        border-width: 0px;
         // Load: each column starts a little after the one on its left.
         animate opacity { duration: 320ms; delay: cx * 9ms; easing: ease-out; }
         animate y { duration: 420ms; delay: cx * 9ms; easing: ease-out-back; }
         // Delete: freed squares fade from colour to empty, right to left.
         animate background { duration: 550ms; delay: (root.columns - cx) * 5ms; easing: ease-in-out; }
 
-        if c.kind == 1: Hatch { border-radius: 3px; ink: hovered ? #7a7a88 : #4a4a57; }
-
-        // Light wave while scanning
-        if root.scanning: Rectangle {
+        // Light wave while scanning: only over squares that have no colour yet.
+        if root.scanning && c.kind != 0: Rectangle {
             border-radius: 3px;
             background: #b9b9c8;
             opacity: max(0, sin((animation-tick() / 1ms) * 0.25deg - cx * 9deg - cy * 14deg)) * 0.35;

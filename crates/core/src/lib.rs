@@ -6,6 +6,7 @@ pub mod disk;
 pub mod dupes;
 pub mod format;
 pub mod junk;
+pub mod purge;
 pub mod scan;
 pub mod treemap;
 
