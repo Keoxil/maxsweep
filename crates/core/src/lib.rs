@@ -5,6 +5,7 @@ pub mod category;
 pub mod disk;
 pub mod format;
 pub mod scan;
+pub mod treemap;
 
 pub use category::Category;
 pub use scan::{scan, Item, Node, Progress, ScanOptions, ScanResult};

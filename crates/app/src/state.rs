@@ -1,4 +1,5 @@
-use maxsweep_core::{Item, ScanResult};
+use maxsweep_core::{Item, Node, ScanResult};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SortMode {
@@ -35,6 +36,10 @@ pub struct AppState {
     pub items: Vec<Entry>,
     pub sort: SortMode,
     pub last: Option<ScanResult>,
+    /// Visualizer: child indices from the scan root down to the folder on screen.
+    pub viz_path: Vec<usize>,
+    /// Visualizer: which child each tile/row opens (None = not a folder).
+    pub viz_targets: Vec<Option<usize>>,
 }
 
 impl AppState {
@@ -42,7 +47,20 @@ impl AppState {
         let items: Vec<Item> = r.items.drain(..).take(limit).collect();
         self.items = items.into_iter().map(|item| Entry { item, selected: false }).collect();
         self.last = Some(r);
+        self.viz_path.clear();
         self.apply_sort();
+    }
+
+    /// The folder the Visualizer is showing, and its path on disk.
+    pub fn viz_node(&self) -> Option<(&Node, PathBuf)> {
+        let r = self.last.as_ref()?;
+        let mut node = &r.root;
+        let mut path = r.root_path.clone();
+        for &i in &self.viz_path {
+            node = node.children.get(i)?;
+            path.push(&*node.name);
+        }
+        Some((node, path))
     }
 
     pub fn apply_sort(&mut self) {

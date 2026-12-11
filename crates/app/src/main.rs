@@ -228,6 +228,39 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Visualizer: open a folder tile, go up, reveal in Finder
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_viz_open(move |i| {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            if let Some(Some(child)) = st.viz_targets.get(i as usize).copied() {
+                st.viz_path.push(child);
+                show_viz(&ui, &mut st);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_viz_up(move || {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            if st.viz_path.pop().is_some() {
+                show_viz(&ui, &mut st);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_viz_reveal(move || {
+            if let Some((_, path)) = state.borrow().viz_node() {
+                reveal(&path);
+            }
+        });
+    }
+
     devshot::maybe_autoscan(&ui);
     ui.run()
 }
@@ -254,6 +287,10 @@ mod devshot {
 
     pub fn after_scan(ui: &AppWindow) {
         let Some(out) = std::env::var_os("MAXSWEEP_SNAPSHOT") else { return };
+        // MAXSWEEP_TAB=1 photographs the Visualizer instead of the Scan tab.
+        if let Some(tab) = std::env::var("MAXSWEEP_TAB").ok().and_then(|t| t.parse().ok()) {
+            ui.set_active_tab(tab);
+        }
         let ui_weak = ui.as_weak();
         // Give the renderer a moment to paint the results first.
         Timer::single_shot(Duration::from_millis(700), move || {
@@ -344,6 +381,7 @@ fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult) {
     ui.set_status(status.into());
     set_map(ui, Some(&r));
     st.load(r, LIST_LIMIT);
+    show_viz(ui, st);
     ui.set_sort_label(st.sort.label().into());
     ui.set_items(build_rows(st));
     update_selection(ui, st);
@@ -453,3 +491,85 @@ fn set_map(ui: &AppWindow, r: Option<&ScanResult>) {
     ui.set_legend_bottom(ModelRc::new(VecModel::from(bottom)));
 }
 
+
+// ---------------------------------------------------------------- Visualizer
+
+const VIZ_MAX_TILES: usize = 40;
+
+const VIZ_PALETTE: [(u8, u8, u8); 8] = [
+    (0x3e, 0xc6, 0xe0), // cyan
+    (0xf2, 0xc9, 0x4c), // yellow
+    (0xff, 0x3f, 0xd8), // magenta
+    (0x5e, 0xd3, 0x9a), // green
+    (0xff, 0x8a, 0x4c), // orange
+    (0x9b, 0x7b, 0xff), // violet
+    (0x5b, 0x8c, 0xff), // blue
+    (0xff, 0x5a, 0x6e), // red
+];
+
+/// Fill the Visualizer tab with the folder at `st.viz_path`.
+fn show_viz(ui: &AppWindow, st: &mut AppState) {
+    let Some((node, path)) = st.viz_node() else { return };
+    let grey = Color::from_rgb_u8(0x8a, 0x8a, 0x95);
+
+    // Biggest sub-folders get their own tile; the rest are grouped.
+    let mut entries: Vec<(String, u64, Color, Option<usize>)> = Vec::new();
+    for (i, c) in node.children.iter().take(VIZ_MAX_TILES).enumerate() {
+        if c.size == 0 {
+            continue;
+        }
+        let (r, g, b) = VIZ_PALETTE[i % VIZ_PALETTE.len()];
+        // Folders with sub-folders can be opened; leaves are shown but not entered.
+        let open = if c.children.is_empty() { None } else { Some(i) };
+        entries.push((c.name.to_string(), c.size, Color::from_rgb_u8(r, g, b), open));
+    }
+    let rest: u64 = node.children.iter().skip(VIZ_MAX_TILES).map(|c| c.size).sum();
+    if rest > 0 {
+        let n = node.children.len() - VIZ_MAX_TILES;
+        entries.push((format!("{n} smaller folders"), rest, grey, None));
+    }
+    let in_dirs: u64 = node.children.iter().map(|c| c.size).sum();
+    let loose = node.size.saturating_sub(in_dirs);
+    if loose > 0 {
+        entries.push(("Files in this folder".into(), loose, grey, None));
+    }
+    entries.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let sizes: Vec<u64> = entries.iter().map(|e| e.1).collect();
+    let rects = maxsweep_core::treemap::squarify(&sizes, 1.0, 1.0);
+    let total = node.size.max(1) as f32;
+
+    let tiles: Vec<Tile> = entries
+        .iter()
+        .zip(&rects)
+        .map(|(e, r)| Tile {
+            x: r.x as f32,
+            y: r.y as f32,
+            w: r.w as f32,
+            h: r.h as f32,
+            name: e.0.clone().into(),
+            size: format::size(e.1).into(),
+            color: e.2,
+            can_open: e.3.is_some(),
+        })
+        .collect();
+    let dirs: Vec<DirRow> = entries
+        .iter()
+        .map(|e| DirRow {
+            name: e.0.clone().into(),
+            size: format::size(e.1).into(),
+            percent: e.1 as f32 / total,
+            color: e.2,
+            can_open: e.3.is_some(),
+        })
+        .collect();
+
+    let name = if st.viz_path.is_empty() { volume_name() } else { node.name.to_string() };
+    ui.set_viz_name(name.into());
+    ui.set_viz_size(format!("[ {} ]", format::size(node.size)).into());
+    ui.set_viz_path(format::tilde(&path).into());
+    ui.set_viz_can_up(!st.viz_path.is_empty());
+    ui.set_viz_tiles(ModelRc::new(VecModel::from(tiles)));
+    ui.set_viz_dirs(ModelRc::new(VecModel::from(dirs)));
+    st.viz_targets = entries.iter().map(|e| e.3).collect();
+}

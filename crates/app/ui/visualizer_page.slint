@@ -1,0 +1,237 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MonoText, Badge, OutlineButton } from "components.slint";
+
+// One rectangle of the treemap. x/y/w/h are fractions (0..1) of the map area,
+// so the map rescales by itself when the window changes size.
+export struct Tile {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    name: string,
+    size: string,
+    color: color,
+    can-open: bool,
+}
+
+// One line of the folder list on the right.
+export struct DirRow {
+    name: string,
+    size: string,
+    percent: float,
+    color: color,
+    can-open: bool,
+}
+
+component TreeMap inherits Rectangle {
+    in property <[Tile]> tiles;
+    callback open(int);
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: #0b0b0e;
+    clip: true;
+    for t[i] in tiles: Rectangle {
+        x: 4px + t.x * (root.width - 8px);
+        y: 4px + t.y * (root.height - 8px);
+        width: max(0px, t.w * (root.width - 8px) - 2px);
+        height: max(0px, t.h * (root.height - 8px) - 2px);
+        border-radius: 3px;
+        background: touch.has-hover && t.can-open ? t.color.brighter(25%) : t.color;
+        clip: true;
+        // Only label tiles big enough to read.
+        if self.width > 70px && self.height > 34px: VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+            alignment: start;
+            Text {
+                text: t.name;
+                color: #0b0b0e;
+                font-size: 14px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: t.size;
+                color: #0b0b0ecc;
+                font-family: Theme.mono;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: t.can-open ? pointer : default;
+            clicked => { if t.can-open { root.open(i); } }
+        }
+    }
+}
+
+component DirLine inherits Rectangle {
+    in property <DirRow> data;
+    callback open();
+    height: 58px;
+    background: touch.has-hover && data.can-open ? Theme.panel-2 : transparent;
+    border-radius: 4px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 12px;
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 2px;
+            background: data.color;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            horizontal-stretch: 1;
+            Text {
+                text: data.name;
+                color: Theme.text;
+                font-size: 15px;
+                overflow: elide;
+            }
+            Rectangle {
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.track;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * data.percent;
+                    border-radius: 1.5px;
+                    background: data.color;
+                }
+            }
+        }
+        Text {
+            text: data.size;
+            width: 86px;
+            color: Theme.text-dim;
+            font-family: Theme.mono;
+            font-size: 14px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: data.can-open ? pointer : default;
+        clicked => { if data.can-open { root.open(); } }
+    }
+}
+
+export component VisualizerPage inherits Rectangle {
+    in property <bool> scanned;
+    in property <string> folder-name;
+    in property <string> folder-path;
+    in property <string> folder-size;
+    in property <bool> can-go-up;
+    in property <[Tile]> tiles;
+    in property <[DirRow]> dirs;
+    callback open-child(int);
+    callback go-up();
+    callback reveal-folder();
+    callback go-scan();
+
+    if !root.scanned: VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 16px; horizontal-alignment: center; }
+        Text {
+            text: "Scan first, then explore every folder";
+            color: Theme.text;
+            font-size: 34px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            OutlineButton {
+                text: "GO TO SCAN";
+                fg: Theme.accent;
+                stroke: Theme.accent;
+                clicked => { root.go-scan(); }
+            }
+        }
+    }
+
+    if root.scanned: VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 34px;
+        padding-bottom: 30px;
+        spacing: 0px;
+
+        MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 16px; }
+
+        HorizontalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 22px;
+            Text {
+                text: root.folder-name;
+                color: Theme.text;
+                font-size: 52px;
+                font-weight: 800;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Badge { y: (parent.height - self.height) / 2; text: root.folder-size; }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                OutlineButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "↑ UP";
+                    fg: root.can-go-up ? Theme.text-dim : Theme.border-strong;
+                    clicked => { if root.can-go-up { root.go-up(); } }
+                }
+                OutlineButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "SHOW IN FINDER";
+                    clicked => { root.reveal-folder(); }
+                }
+            }
+        }
+
+        Text {
+            text: root.folder-path;
+            color: Theme.muted;
+            font-family: Theme.mono;
+            font-size: 15px;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            padding-top: 20px;
+            spacing: 22px;
+            vertical-stretch: 1;
+            TreeMap {
+                horizontal-stretch: 1;
+                tiles: root.tiles;
+                open(i) => { root.open-child(i); }
+            }
+            Rectangle {
+                width: 400px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.panel;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    MonoText { text: "  LARGEST FOLDERS — CLICK TO OPEN"; font-size: 12px; height: 28px; vertical-alignment: center; }
+                    ListView {
+                        for d[i] in root.dirs: DirLine {
+                            data: d;
+                            open => { root.open-child(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

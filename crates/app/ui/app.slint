@@ -1,8 +1,9 @@
 import { Theme } from "theme.slint";
 import { MonoText, PurgeButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
+import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
 
-export { ItemRow, LegendEntry, Cell }
+export { ItemRow, LegendEntry, Cell, Tile, DirRow }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -83,6 +84,13 @@ export component AppWindow inherits Window {
     in property <string> safe-text;
     in property <bool> has-selection;
     in property <string> toast;
+    // Visualizer tab
+    in property <string> viz-name;
+    in property <string> viz-path;
+    in property <string> viz-size;
+    in property <bool> viz-can-up;
+    in property <[Tile]> viz-tiles;
+    in property <[DirRow]> viz-dirs;
     // Leave room for the real macOS traffic lights drawn over our title bar.
     in property <length> titlebar-inset: 84px;
 
@@ -92,6 +100,9 @@ export component AppWindow inherits Window {
     callback toggle-item(int);
     callback reveal-item(int);
     callback sweep();
+    callback viz-open(int);
+    callback viz-up();
+    callback viz-reveal();
 
     VerticalLayout {
         // Title bar + tabs
@@ -157,7 +168,19 @@ export component AppWindow inherits Window {
                 toggle-item(i) => { root.toggle-item(i); }
                 reveal-item(i) => { root.reveal-item(i); }
             }
-            if root.active-tab == 1: ComingSoon { title: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; step: "step 2"; }
+            if root.active-tab == 1: VisualizerPage {
+                scanned: root.scanned;
+                folder-name: root.viz-name;
+                folder-path: root.viz-path;
+                folder-size: root.viz-size;
+                can-go-up: root.viz-can-up;
+                tiles: root.viz-tiles;
+                dirs: root.viz-dirs;
+                open-child(i) => { root.viz-open(i); }
+                go-up => { root.viz-up(); }
+                reveal-folder => { root.viz-reveal(); }
+                go-scan => { root.active-tab = 0; }
+            }
             if root.active-tab == 2: ComingSoon { title: "DRIVE SCAN & VISUALIZER // BULK STORAGE & DUPLICATES"; step: "step 2"; }
             if root.active-tab == 3: ComingSoon { title: "DRIVE SCAN & PURGE // REVIEW & CONFIRM"; step: "step 3"; }
             if root.active-tab == 4: ComingSoon { title: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; step: "step 3"; }
