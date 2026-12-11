@@ -63,7 +63,7 @@ component TreeLine inherits Rectangle {
             min-width: 0px;
             preferred-width: 0px;
             spacing: 6px;
-            Rectangle { width: data.indent * 22px; }
+            Rectangle { width: min(data.indent, 10) * 18px; }
             Rectangle {
                 width: 16px;
                 if data.expandable: Text {
@@ -159,7 +159,7 @@ export component VisualizerPage inherits Rectangle {
         padding-left: 40px;
         padding-right: 40px;
         padding-top: 26px;
-        padding-bottom: 128px; // legend + purge bar live below
+        padding-bottom: 148px; // legend + purge bar live below
         spacing: 0px;
 
         MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 15px; }
@@ -197,8 +197,8 @@ export component VisualizerPage inherits Rectangle {
 
         // ---- Tree table
         Rectangle {
-            vertical-stretch: 4;
-            min-height: 170px;
+            vertical-stretch: 3;
+            min-height: 150px;
             preferred-height: 0px;
             border-radius: 8px;
             border-width: 1px;
@@ -237,10 +237,10 @@ export component VisualizerPage inherits Rectangle {
 
         // ---- Selected item bar
         Rectangle {
-            height: 50px;
+            height: 56px;
             HorizontalLayout {
                 padding-top: 8px;
-                padding-bottom: 6px;
+                padding-bottom: 8px;
                 spacing: 10px;
                 Text {
                     text: root.sel-show ? root.sel-text : "Click any block to select it • double-click a folder to zoom in";
@@ -248,6 +248,7 @@ export component VisualizerPage inherits Rectangle {
                     font-family: Theme.mono;
                     font-size: 13px;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                     overflow: elide;
                     horizontal-stretch: 1;
                     min-width: 0px;
@@ -266,8 +267,8 @@ export component VisualizerPage inherits Rectangle {
 
         // ---- Treemap (painted by Rust) with Slint overlays on top
         map-area := Rectangle {
-            vertical-stretch: 5;
-            min-height: 200px;
+            vertical-stretch: 7;
+            min-height: 240px;
             preferred-height: 0px;
             border-radius: 8px;
             clip: true;
@@ -283,16 +284,27 @@ export component VisualizerPage inherits Rectangle {
                 y: l.y;
                 width: l.w;
                 height: l.h;
-                VerticalLayout {
-                    padding-left: l.header ? 8px : 6px;
-                    padding-right: 6px;
-                    padding-top: l.header ? 3px : 4px;
+                // Card header: name left, share of the drive right
+                if l.header: HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    height: 26px;
+                    Text { text: l.title; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: l.sub; color: Theme.text-dim; font-size: 13px; vertical-alignment: center; }
+                }
+                // Tile label: white name + size, with a soft dark shadow for any colour
+                if !l.header: VerticalLayout {
+                    padding-left: 9px;
+                    padding-right: 8px;
+                    padding-top: 7px;
+                    spacing: 1px;
                     alignment: start;
-                    HorizontalLayout {
-                        Text { text: l.title; color: l.header ? Theme.text : #0b0b0e; font-size: l.header ? 13px : 12px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
-                        if l.header: Text { text: l.sub; color: Theme.text-dim; font-size: 12px; }
+                    Rectangle {
+                        height: name.preferred-height;
+                        Text { x: 1px; y: 1px; width: parent.width; text: l.title; color: #00000070; font-size: 14px; font-weight: 600; overflow: elide; }
+                        name := Text { x: 0; y: 0; width: parent.width; text: l.title; color: #ffffff; font-size: 14px; font-weight: 600; overflow: elide; }
                     }
-                    if !l.header: Text { text: l.sub; color: #0b0b0ecc; font-size: 11px; overflow: elide; }
+                    Text { text: l.sub; color: #ffffffc0; font-size: 12px; overflow: elide; }
                 }
             }
 
@@ -335,7 +347,7 @@ export component VisualizerPage inherits Rectangle {
     // Colour legend, bottom-left (the purge bar sits bottom-right)
     if root.scanned: GridLayout {
         x: 40px;
-        y: root.height - 104px;
+        y: root.height - 110px;
         width: self.preferred-width;
         spacing-horizontal: 26px;
         spacing-vertical: 8px;

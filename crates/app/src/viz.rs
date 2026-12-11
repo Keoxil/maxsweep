@@ -37,10 +37,6 @@ pub struct Viz {
 
 const ROW_H: f32 = 34.0;
 
-fn style(scale: f32) -> Style {
-    Style { header: 22.0 * scale, pad: 1.5 * scale, min_area: 2.0 * scale * scale }
-}
-
 /// The folder at `dirs` below `root`.
 pub fn node_at<'a>(root: &'a Node, dirs: &[u32]) -> Option<&'a Node> {
     let mut n = root;
@@ -115,14 +111,10 @@ pub fn redraw(ui: &AppWindow, st: &mut AppState) {
     }
     let scale = ui.window().scale_factor().max(1.0);
     let Some(view) = node_at(&r.root, &v.view) else { return };
-    // At the top of the drive, show free space as its own block (like WizTree).
-    let free = if v.view.is_empty() && r.root_path == std::path::Path::new("/") {
-        disk::disk_space(std::path::Path::new("/")).map(|(_, a)| a)
-    } else {
-        None
-    };
+    // Only what was scanned: free space lives in the header meter and the Scan map.
+    let free = None;
     let (pw, ph) = ((w * scale).round(), (h * scale).round());
-    let st_px = style(scale);
+    let st_px = Style::at(scale);
     let items = tmap::layout(view, free, pw, ph, st_px);
     let px = tmap::render(&items, pw as usize, ph as usize, st_px);
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, pw as u32, ph as u32);
@@ -165,9 +157,20 @@ fn item_name<'a>(view: &'a Node, items: &[tmap::Item], idx: usize) -> Option<&'a
     name
 }
 
+/// "Users / alex": the card's name plus the folders it passes straight through.
+fn card_title(view: &Node, items: &[tmap::Item], i: usize) -> String {
+    let mut parts = vec![item_name(view, items, i).unwrap_or("").to_string()];
+    let mut j = i + 1;
+    while j < items.len() && items[j].kind == Kind::Pass && items[j].parent as usize == (j - 1).max(i) {
+        parts.push(item_name(view, items, j).unwrap_or("").to_string());
+        j += 1;
+    }
+    parts.join(" / ")
+}
+
 /// Text labels: every folder header, plus the biggest blocks that have room for text.
 fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec<TmLabel> {
-    let header = style(scale).header;
+    let header = Style::at(scale).header;
     let mut out = Vec::new();
     let mut big: Vec<(f32, usize)> = Vec::new();
     for (i, it) in items.iter().enumerate() {
@@ -180,7 +183,7 @@ fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec
                     y: it.y / scale,
                     w,
                     h: header / scale,
-                    title: item_name(view, items, i).unwrap_or("").into(),
+                    title: card_title(view, items, i).into(),
                     sub: format!("~{pct:.1}%").into(),
                     header: true,
                 });
@@ -194,12 +197,21 @@ fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec
                 sub: format::size(it.size).into(),
                 header: true,
             }),
-            Kind::File(_) if w >= 84.0 && h >= 34.0 => big.push((w * h, i)),
+            Kind::File(_) | Kind::Folder(_) | Kind::Dir(_) if w >= 90.0 && h >= 44.0 => big.push((w * h, i)),
+            Kind::Rest(_) if w >= 110.0 && h >= 44.0 => out.push(TmLabel {
+                x: it.x / scale,
+                y: it.y / scale,
+                w,
+                h,
+                title: format!("{} small files", format::count(it.n as u64)).into(),
+                sub: format::size(it.size).into(),
+                header: false,
+            }),
             _ => {}
         }
     }
     big.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, i) in big.iter().take(140) {
+    for &(_, i) in big.iter().take(160) {
         let it = &items[i];
         out.push(TmLabel {
             x: it.x / scale,
@@ -267,7 +279,11 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
             None => String::new(),
             Some(i) => match v.items[i].kind {
                 Kind::Free => format!("Free Space • {}", format::size(v.items[i].size)),
-                Kind::Rest => format!("Many small items • {} together", format::size(v.items[i].size)),
+                Kind::Rest(_) => format!(
+                    "{} small items • {} together\nDouble-click the folder around them to see each one",
+                    format::count(v.items[i].n as u64),
+                    format::size(v.items[i].size)
+                ),
                 _ => match item_sel(v, i).and_then(|sel| describe(st, &sel)) {
                     Some((path, size, files, _, _)) => {
                         let pct = size as f64 * 100.0 / drive_total(st) as f64;

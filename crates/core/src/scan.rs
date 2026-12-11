@@ -31,6 +31,8 @@ pub struct Leaf {
     /// Allocated bytes.
     pub size: u64,
     pub cat: Category,
+    /// Index into `category::PALETTE` for the treemap.
+    pub color: u8,
 }
 
 /// A large file or package worth showing in the list.
@@ -274,7 +276,7 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
                 .unwrap_or(ctx.cat)
         };
         local_cats[cat.index()] += alloc;
-        node.leaves.push(Leaf { name: name.as_str().into(), size: alloc, cat });
+        node.leaves.push(Leaf { name: name.as_str().into(), size: alloc, cat, color: category::leaf_color(&name, cat) });
         if dup_ok && ft.is_file() && md.len() >= sh.opts.dup_min_size {
             local_dups.push((path.clone(), md.len(), md.modified().ok()));
         }
