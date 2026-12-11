@@ -87,6 +87,8 @@ pub struct AppState {
     pub sw_rows: Vec<SweepTarget>,
     /// A removal waiting for the user to confirm it.
     pub pending: Option<PendingPurge>,
+    /// The dialog on screen only offers to open System Settings (no removal).
+    pub settings_offer: bool,
     /// Items the last Trash sweep moved, with their inodes (RESTORE LAST SWEEP).
     pub last_sweep: Vec<(PathBuf, u64)>,
     /// Apps tab

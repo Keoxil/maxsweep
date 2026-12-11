@@ -400,13 +400,41 @@ fn other_disk_inside(dir: &Path, dev: u64) -> Option<PathBuf> {
     None
 }
 
+/// Error text when macOS refused because of permissions (App Management, admin rights).
+pub const NEEDS_PERMISSION: &str = "macOS needs your permission";
+
 #[cfg(target_os = "macos")]
 fn to_trash(path: &Path) -> Result<(), String> {
     use trash::macos::{DeleteMethod, TrashContextExtMacos};
-    let mut ctx = trash::TrashContext::default();
-    // The system call: no Finder automation prompt, no sound.
-    ctx.set_delete_method(DeleteMethod::NsFileManager);
-    ctx.delete(path).map_err(|e| e.to_string())
+    // 1) The quiet system call: no prompt, no sound.
+    let mut quiet = trash::TrashContext::default();
+    quiet.set_delete_method(DeleteMethod::NsFileManager);
+    let first = match quiet.delete(path) {
+        Ok(()) => return Ok(()),
+        Err(e) => e.to_string(),
+    };
+    if !is_permission_error(&first) {
+        return Err(first);
+    }
+    // 2) macOS refused (apps need "App Management", root-owned apps need an admin):
+    //    ask Finder, which has those rights, shows the standard admin password prompt
+    //    when needed, and keeps "Put Back" working. We never see the password.
+    let mut finder = trash::TrashContext::default();
+    finder.set_delete_method(DeleteMethod::Finder);
+    finder.delete(path).map_err(|e| {
+        let e = e.to_string();
+        if is_permission_error(&e) || e.contains("-1743") || e.contains("-128") {
+            format!("{NEEDS_PERMISSION}: {e}")
+        } else {
+            e
+        }
+    })
+}
+
+/// Did macOS refuse for lack of permission (not because the item is missing)?
+fn is_permission_error(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("permission") || e.contains("not permitted") || e.contains("-1743") || e.contains("access")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -555,5 +583,28 @@ mod guard_tests {
         assert!(protected(Path::new("Documents/x"), h, false).is_some());
         assert!(protected(Path::new("/Library/Apple/x"), h, false).is_some());
         assert!(protected(Path::new("/Users/Deleted Users/old"), h, false).is_none());
+    }
+}
+
+#[cfg(test)]
+mod uninstall_tests {
+    use super::*;
+
+    #[test]
+    fn apps_in_applications_are_removable_but_not_the_folder_or_system_apps() {
+        let home = Path::new("/Users/me");
+        assert!(protected(Path::new("/Applications/Zoom.app"), home, false).is_none());
+        assert!(protected(Path::new("/Applications/DaVinci Resolve/Fairlight Studio Utility.app"), home, false).is_none());
+        assert!(protected(Path::new("/Applications"), home, false).is_some());
+        assert!(protected(Path::new("/System/Applications/Mail.app"), home, false).is_some());
+        assert!(protected(Path::new("/Users/me/Applications/Tool.app"), home, false).is_none());
+    }
+
+    #[test]
+    fn macos_permission_refusals_are_recognised() {
+        assert!(is_permission_error("“Zoom.app” couldn’t be moved to the trash because you don’t have permission to access it."));
+        assert!(is_permission_error("Operation not permitted"));
+        assert!(is_permission_error("execution error: Not authorized to send Apple events to Finder. (-1743)"));
+        assert!(!is_permission_error("No such file or directory"));
     }
 }

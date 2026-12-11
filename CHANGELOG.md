@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.0-beta.3 — app uninstall fix
+
+- Fixed: uninstalling apps failed with "you don't have permission". macOS protects apps
+  (App Management) and many apps are owned by an administrator; when the quiet trash call
+  is refused, MaxSweep now asks Finder, which shows the standard admin password prompt and
+  keeps "Put Back" working.
+- If macOS still blocks an item, a dialog explains the missing permission and opens
+  System Settings → Privacy & Security → App Management.
+- The summary names an example of what could not be removed.
+
 ## 2026.12.0-beta.2 — safety release
 
 - Allowlist removal model: only reviewed junk locations or items you tick by hand.

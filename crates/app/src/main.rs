@@ -370,7 +370,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = state.clone();
         ui.on_confirm_no(move || {
             ui_weak.unwrap().set_confirm_open(false);
-            state.borrow_mut().pending = None;
+            let mut st = state.borrow_mut();
+            st.pending = None;
+            st.settings_offer = false;
         });
     }
     {
@@ -381,6 +383,12 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_confirm_yes(move || {
             let ui = ui_weak.unwrap();
             ui.set_confirm_open(false);
+            if std::mem::take(&mut state.borrow_mut().settings_offer) {
+                let _ = std::process::Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")
+                    .spawn();
+                return;
+            }
             let Some(job) = state.borrow_mut().pending.take() else { return };
             let n = job.targets.len();
             toast(
@@ -1257,7 +1265,8 @@ fn finish_purge(
         Mode::Permanent => format!("Deleted {n} items • {} freed", format::size(r.freed)),
     };
     if !r.failed.is_empty() {
-        msg.push_str(&format!(" • {} could not be removed", r.failed.len()));
+        let first = r.failed[0].0.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        msg.push_str(&format!(" • {} could not be removed (e.g. {first})", r.failed.len()));
     }
     let changed = r.skipped.iter().filter(|s| s.1 == "changed since the scan").count();
     let other = r.skipped.len() - changed;
@@ -1271,6 +1280,26 @@ fn finish_purge(
         eprintln!("MaxSweep: could not remove {}: {e}", p.display());
     }
     toast(ui, msg);
+
+    // macOS still refused some items: explain which permission is missing.
+    let blocked = r.failed.iter().filter(|f| f.1.starts_with(maxsweep_core::purge::NEEDS_PERMISSION)).count();
+    if blocked > 0 {
+        ui.set_confirm_title(format!("macOS blocked {blocked} item(s)").into());
+        ui.set_confirm_body(
+            "Removing apps and their data needs your permission:\n\n\
+             1. System Settings → Privacy & Security → App Management: turn on MaxSweep.\n\
+             2. If macOS asks whether MaxSweep may control Finder, choose Allow \
+             (or turn it on in Privacy & Security → Automation).\n\
+             3. Apps installed by an administrator ask for your password: that prompt comes from macOS.\n\n\
+             Then select the apps again and press UNINSTALL. Nothing else was changed."
+                .into(),
+        );
+        ui.set_confirm_yes_text("OPEN APP MANAGEMENT".into());
+        ui.set_confirm_danger(false);
+        ui.set_confirm_typed(false);
+        st.settings_offer = true;
+        ui.set_confirm_open(true);
+    }
 }
 
 // ---------------------------------------------------------------- Apps

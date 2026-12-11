@@ -110,3 +110,22 @@ no links followed, no crossing into another disk.
 
 Totals: 22 tests passing, `cargo clippy --all-targets -- -D warnings` clean, `cargo audit`
 0 vulnerabilities.
+
+---
+
+# Fix — 2026.12.0-beta.3
+
+**Bug:** uninstalling apps did nothing; the log showed `trashItemAtURL failed: … you don't have
+permission` for every app and for their `~/Library/Containers` folders.
+
+**Root cause:** not MaxSweep's guards (they allow `/Applications/*.app`), but macOS: since macOS 13
+an app needs the *App Management* permission to remove other apps, sandbox containers are
+protected, and 32 of the 51 apps on the test Mac are owned by `root` (installed with a .pkg or
+the App Store), which needs an administrator.
+
+**Fix:** if the quiet `NSFileManager` call is refused for permissions, the item is moved to the
+Trash through Finder (`DeleteMethod::Finder`). Finder has those rights, shows macOS's own admin
+password prompt when needed (MaxSweep never sees the password) and keeps "Put Back". If macOS
+still refuses, the user gets a dialog naming the missing permission with a button to App
+Management. Tests: `apps_in_applications_are_removable_but_not_the_folder_or_system_apps`,
+`macos_permission_refusals_are_recognised`; end-to-end uninstall of a throwaway test app.
