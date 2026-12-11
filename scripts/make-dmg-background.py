@@ -68,8 +68,9 @@ def draw(s):
     img = Image.alpha_composite(img.convert("RGBA"), shadow.filter(ImageFilter.GaussianBlur(10 * s))).convert("RGB")
     d = ImageDraw.Draw(img)
     for box in cards:
-        d.rounded_rectangle(box, radius=22 * s, fill=(232, 232, 238))
-        d.rounded_rectangle(box, radius=22 * s, outline=(255, 255, 255), width=max(1, s))
+        # soft grey: calm on the dark window, still light enough for black names
+        d.rounded_rectangle(box, radius=22 * s, fill=(168, 168, 178))
+        d.rounded_rectangle(box, radius=22 * s, outline=(192, 192, 202), width=max(1, s))
 
     # Arrow between the icons
     for x in range(276 * s, 372 * s, 13 * s):
