@@ -101,6 +101,12 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     set_map(&ui, None, MapStage::Idle);
     play_reveal(&ui);
+    ui.set_needs_fda(!has_full_disk_access());
+    ui.on_open_fda(|| {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            .spawn();
+    });
 
     let pending: Arc<Mutex<Option<(ScanResult, Vec<DupGroup>)>>> = Arc::new(Mutex::new(None));
     let progress: Rc<RefCell<Option<Arc<Live>>>> = Rc::new(RefCell::new(None));
@@ -778,6 +784,15 @@ fn update_selection(ui: &AppWindow, st: &AppState) {
     ui.set_selected_text(format!("{} SELECTED FOR PURGE", format::size(sel).to_uppercase()).into());
     ui.set_safe_text(format!("{} SAFE", format::size(safe).to_uppercase()).into());
     ui.set_has_selection(sel > 0);
+}
+
+/// macOS only lets apps with Full Disk Access open the privacy database.
+fn has_full_disk_access() -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    let db = dirs_home().join("Library/Application Support/com.apple.TCC/TCC.db");
+    std::fs::File::open(db).is_ok()
 }
 
 /// Hide the squares, then let them sweep in from the left.

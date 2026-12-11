@@ -106,6 +106,7 @@ export component AppWindow inherits Window {
     in property <float> used-fraction;
     in property <[Cell]> cells;
     in property <bool> map-reveal: true;
+    in property <bool> needs-fda;
     in property <[LegendEntry]> legend-top;
     in property <[LegendEntry]> legend-bottom;
     in property <[ItemRow]> items;
@@ -178,6 +179,7 @@ export component AppWindow inherits Window {
     callback reveal-item(int);
     callback sweep();
     callback sw-execute();
+    callback open-fda();
     callback ap-pick(int);
     callback ap-toggle(int);
     callback ap-inspect(int);
@@ -250,6 +252,8 @@ export component AppWindow inherits Window {
                 sort-label: root.sort-label;
                 cells: root.cells;
                 map-reveal: root.map-reveal;
+                needs-fda: root.needs-fda;
+                open-fda => { root.open-fda(); }
                 legend-top: root.legend-top;
                 legend-bottom: root.legend-bottom;
                 items: root.items;

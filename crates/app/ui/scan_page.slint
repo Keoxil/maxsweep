@@ -229,6 +229,7 @@ export component ScanPage inherits Rectangle {
     in property <string> sort-label;
     in property <[Cell]> cells;
     in property <bool> map-reveal: true;
+    in property <bool> needs-fda;
     in property <[LegendEntry]> legend-top;
     in property <[LegendEntry]> legend-bottom;
     in property <[ItemRow]> items;
@@ -237,6 +238,7 @@ export component ScanPage inherits Rectangle {
     callback cycle-sort();
     callback toggle-item(int);
     callback reveal-item(int);
+    callback open-fda();
 
     VerticalLayout {
         padding-left: 48px;
@@ -293,6 +295,30 @@ export component ScanPage inherits Rectangle {
             }
         }
 
+        // Without Full Disk Access macOS hides Mail, Safari, Messages, the Trash…
+        if root.needs-fda: Rectangle {
+            height: 52px;
+            border-radius: 8px;
+            background: #14141a;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 8px;
+                spacing: 14px;
+                Text { text: "🔒"; font-size: 18px; vertical-alignment: center; }
+                Text {
+                    text: "Some folders are hidden by macOS. Give MaxSweep Full Disk Access to scan absolutely everything.";
+                    color: Theme.text-dim;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                OutlineButton { y: (parent.height - self.height) / 2; text: "OPEN SETTINGS"; clicked => { root.open-fda(); } }
+            }
+        }
+        if root.needs-fda: Rectangle { height: 14px; }
         DiskMap { cells: root.cells; reveal: root.map-reveal; scanning: root.scanning; }
 
         VerticalLayout {
