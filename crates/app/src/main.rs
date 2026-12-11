@@ -868,14 +868,14 @@ fn set_map(ui: &AppWindow, cats: Option<&[u64; Category::ALL.len()]>, stage: Map
     bottom.push(LegendEntry {
         label: grey_name.into(),
         value: format::size(unscanned).into(),
-        color: Color::from_rgb_u8(0x18, 0x18, 0x1d),
+        color: Color::from_rgb_u8(0x16, 0x16, 0x1b),
         outline: false,
         hatch: true,
     });
     bottom.push(LegendEntry {
         label: "Free Space".into(),
         value: format::size(avail).into(),
-        color: Color::from_rgb_u8(0x13, 0x13, 0x17),
+        color: Color::from_rgb_u8(0x16, 0x16, 0x1b),
         outline: true,
         hatch: false,
     });

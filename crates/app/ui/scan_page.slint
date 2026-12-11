@@ -78,10 +78,8 @@ component DiskMap inherits Rectangle {
         border-radius: 3px;
         background: c.kind == 0
             ? @linear-gradient(180deg, c.color.brighter(hovered ? 45% : 18%) 0%, c.color.brighter(hovered ? 25% : 0%) 55%, c.color.darker(14%) 100%)
-            // Everything without a category shares one dark tone (a hair lighter when used).
-            : c.kind == 1
-                ? (hovered ? #24242c : #18181d)
-                : (hovered ? #202027 : #131317);
+            // Everything without a category shares exactly one dark tone.
+            : (hovered ? #22222a : #16161b);
         border-width: 0px;
         // Load: each column starts a little after the one on its left.
         animate opacity { duration: 320ms; delay: cx * 9ms; easing: ease-out; }
