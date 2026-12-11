@@ -28,15 +28,19 @@ remove what you don't need — safely, with everything going to the Trash first.
 ## Safety model
 
 - Scanning is read-only. Nothing is removed until you confirm a dialog that lists what will go.
-- **Move to Trash** is the default (you can put things back). **Delete for good** is a
-  separate choice and always asks again.
+- **Allowlist**: MaxSweep only removes reviewed junk locations or items you tick by hand.
+- **Move to Trash** is the default. Every action is logged and **RESTORE LAST SWEEP** puts the
+  last Trash sweep back. **Delete for good** always needs DELETE typed.
 - Never removable: `/`, `/System`, `/usr`, `/bin`, `/sbin`, `/Library/Apple`, `/Applications`
-  itself, your home folder and its main folders (Desktop, Documents, Downloads, Library…),
-  anything outside your home except a few cache/log folders and apps, and MaxSweep itself.
-- Links are never followed when removing, and every path is re-checked on its real
-  location right before it is removed.
-- Uninstaller leftovers are pre-ticked only when named exactly after the app's bundle id.
-- See [docs/AUDIT.md](docs/AUDIT.md) for the full audit.
+  itself, your home folder and its main folders, credentials (`~/.ssh`, keychains…), Mail,
+  Messages, Safari, Calendars, Apple apps' data, macOS's own caches, and MaxSweep itself.
+- Cloud drives, photo/music libraries, iPhone backups, VM disks and git repositories need
+  DELETE typed even when moving to the Trash.
+- Links are never followed, paths are re-checked on their real location, items that changed
+  since the scan are left alone, and permanent delete never enters another disk.
+- Duplicates are only offered among your own files, and one copy always stays.
+- Running apps are never uninstalled; leftovers are pre-ticked only on an exact bundle-id match.
+- Full audit (two rounds): [docs/AUDIT.md](docs/AUDIT.md).
 
 ## Install
 

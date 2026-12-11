@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { MonoText, Badge, CheckBox, PurgeButton } from "components.slint";
+import { MonoText, Badge, CheckBox, PurgeButton, OutlineButton } from "components.slint";
 
 // The category list is one flat list: a group header followed by its folders.
 export struct SweepRow {
@@ -193,6 +193,8 @@ export component SweepPage inherits Rectangle {
     in property <string> keep-text;
     in property <int> mode;
     in property <bool> has-selection;
+    in property <bool> can-restore;
+    callback restore();
     callback toggle(int);
     callback reveal(int);
     callback set-mode(int);
@@ -217,10 +219,15 @@ export component SweepPage inherits Rectangle {
         HorizontalLayout {
             padding-top: 6px;
             spacing: 18px;
-            alignment: start;
             Text { text: root.headline; color: Theme.text; font-size: 60px; font-weight: 800; vertical-alignment: center; }
             Text { text: "READY TO PURGE"; color: Theme.text; font-family: Theme.mono; font-size: 22px; font-weight: 800; vertical-alignment: center; }
             Badge { y: (parent.height - self.height) / 2; text: root.badge; }
+            Rectangle { horizontal-stretch: 1; }
+            if root.can-restore: OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: "↺ RESTORE LAST SWEEP";
+                clicked => { root.restore(); }
+            }
         }
         Text { text: root.status; color: Theme.text-dim; font-size: 17px; overflow: elide; }
         Rectangle { height: 14px; }

@@ -23,6 +23,9 @@ const MAP_COLUMNS: usize = 84;
 const MAP_ROWS: usize = 7;
 const LIST_LIMIT: usize = 400;
 
+/// Something ticked by hand: path, size, category, last change seen by the scan.
+pub type Picked = (PathBuf, u64, Category, Option<std::time::SystemTime>);
+
 /// What the scan thread hands back: the result, or why it crashed.
 type ScanOutcome = Result<(ScanResult, Vec<DupGroup>), String>;
 /// Shows a short message at the top of the window.
@@ -300,28 +303,41 @@ fn main() -> Result<(), slint::PlatformError> {
         // Purge bar on the Scan and Large Files tabs: always to the Trash.
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let toast = toast.clone();
         ui.on_sweep(move || {
             let ui = ui_weak.unwrap();
             let mut st = state.borrow_mut();
-            let picked: Vec<(PathBuf, u64, Category)> = if ui.get_active_tab() == 1 {
+            let mut notes = Vec::new();
+            let mut picked: Vec<Picked> = if ui.get_active_tab() == 1 {
                 viz::marked_targets(&st)
             } else if ui.get_active_tab() == 2 {
-                st.large.iter().filter(|e| e.selected).map(|e| (e.path.clone(), e.size, e.category)).collect()
+                st.large.iter().filter(|e| e.selected).map(|e| (e.path.clone(), e.size, e.category, e.modified)).collect()
             } else {
-                st.items.iter().filter(|e| e.selected).map(|e| (e.item.path.clone(), e.item.size, e.item.category)).collect()
+                st.items.iter().filter(|e| e.selected).map(|e| (e.item.path.clone(), e.item.size, e.item.category, e.item.modified)).collect()
             };
-            let targets = picked
-                .iter()
-                .map(|(p, size, _)| Target { path: p.clone(), contents_only: false, size: *size, keep: vec![] })
-                .collect();
+            if ui.get_active_tab() == 2 {
+                // Never remove every copy of a duplicate: if the original and all its
+                // spare copies are ticked, the original stays.
+                let originals: Vec<PathBuf> = st.large.iter().filter_map(|e| e.original.clone()).collect();
+                let all_spares_ticked = |o: &PathBuf| {
+                    st.large.iter().filter(|e| e.original.as_ref() == Some(o)).all(|e| e.selected)
+                };
+                let before = picked.len();
+                picked.retain(|p| !(originals.contains(&p.0) && all_spares_ticked(&p.0)));
+                if picked.len() < before {
+                    notes.push(format!("✓ Kept the original of {} duplicate group(s): every copy was ticked.", before - picked.len()));
+                }
+            }
+            let targets = picked.iter().map(|(p, size, _, m)| Target::picked(p.clone(), *size, *m)).collect();
             let cats = picked.iter().map(|x| x.2).collect();
-            ask(&ui, &mut st, targets, cats, Mode::Trash);
+            ask(&ui, &mut st, targets, cats, Mode::Trash, notes, &*toast);
         });
     }
     {
         // EXECUTE PURGE on the Sweep tab: Trash or delete for good, as chosen.
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let toast = toast.clone();
         ui.on_sw_execute(move || {
             let ui = ui_weak.unwrap();
             let mut st = state.borrow_mut();
@@ -339,14 +355,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     .map(|(o, _)| o.path.clone())
                     .filter(|p| p != &e.path && p.starts_with(&e.path))
                     .collect();
-                targets.push(Target { path: e.path.clone(), contents_only: !whole, size: e.size, keep });
+                targets.push(Target::junk(e.path.clone(), !whole, e.size, keep));
                 cats.push(if whole || e.group == JunkGroup::PackageManagers || e.group == JunkGroup::Developer {
                     Category::Development
                 } else {
                     Category::AppData
                 });
             }
-            ask(&ui, &mut st, targets, cats, mode);
+            ask(&ui, &mut st, targets, cats, mode, Vec::new(), &*toast);
         });
     }
     {
@@ -394,6 +410,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 finish_purge(&ui, &mut state.borrow_mut(), &job, &report, &*toast);
             });
+        });
+    }
+
+    // RESTORE LAST SWEEP: move the last Trash sweep back where it was.
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        let toast = toast.clone();
+        ui.on_sw_restore(move || {
+            let ui = ui_weak.unwrap();
+            let items = std::mem::take(&mut state.borrow_mut().last_sweep);
+            let (ok, missing) = maxsweep_core::purge::restore_from_trash(&items, &dirs_home());
+            ui.set_sw_can_restore(false);
+            let msg = if missing == 0 {
+                format!("Put back {ok} items. Run RESCAN to update the lists.")
+            } else {
+                format!("Put back {ok} items; {missing} not found in the Trash (open it in Finder to put them back).")
+            };
+            toast(&ui, msg);
         });
     }
 
@@ -593,28 +628,33 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
+        let toast = toast.clone();
         ui.on_ap_uninstall(move || {
             let ui = ui_weak.unwrap();
             let mut st = state.borrow_mut();
+            // An app that is running is never uninstalled: quit it first.
+            let running = running_apps(st.apps.iter().filter(|a| a.selected).map(|a| a.info.path.clone()));
+            let mut notes = Vec::new();
+            if !running.is_empty() {
+                let names: Vec<String> = running.iter().filter_map(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).collect();
+                notes.push(format!("⚠ Left out because they are open: {}. Quit them and try again.", names.join(", ")));
+            }
             let mut targets = Vec::new();
-            for a in st.apps.iter().filter(|a| a.selected) {
+            for a in st.apps.iter().filter(|a| a.selected && !running.contains(&a.info.path)) {
                 for (f, on) in a.files().into_iter().zip(&a.files_on) {
                     if *on {
-                        targets.push(Target { path: f.0, contents_only: false, size: f.1, keep: vec![] });
+                        targets.push(Target::picked(f.0, f.1, None));
                     }
                 }
             }
             for (o, _) in st.orphans.iter().filter(|o| o.1) {
-                targets.push(Target { path: o.path.clone(), contents_only: false, size: o.size, keep: vec![] });
+                targets.push(Target::picked(o.path.clone(), o.size, None));
+            }
+            if st.orphans.iter().any(|o| o.1) {
+                notes.push("Orphaned data may belong to a helper or an app installed elsewhere.".into());
             }
             let cats = vec![Category::Apps; targets.len()];
-            let running = running_apps(st.apps.iter().filter(|a| a.selected).map(|a| a.info.path.clone()));
-            ask(&ui, &mut st, targets, cats, Mode::Trash);
-            if !running.is_empty() {
-                let names: Vec<String> = running.iter().filter_map(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).collect();
-                let body = ui.get_confirm_body();
-                ui.set_confirm_body(format!("⚠ Still open: {}. Quit it first, or it may misbehave.\n\n{body}", names.join(", ")).into());
-            }
+            ask(&ui, &mut st, targets, cats, Mode::Trash, notes, &*toast);
         });
     }
 
@@ -1099,33 +1139,77 @@ fn show_sweep(ui: &AppWindow, st: &mut AppState) {
 // ---------------------------------------------------------------- Removing
 
 /// Open the confirmation dialog for `targets`. Nothing happens until "yes".
-fn ask(ui: &AppWindow, st: &mut AppState, targets: Vec<Target>, cats: Vec<Category>, mode: Mode) {
+/// Risky items are called out, and the riskiest need DELETE typed to go on.
+fn ask(ui: &AppWindow, st: &mut AppState, targets: Vec<Target>, cats: Vec<Category>, mode: Mode, mut notes: Vec<String>, toast: &Toast) {
     if targets.is_empty() {
+        if !notes.is_empty() {
+            toast(ui, notes.join(" "));
+        }
         return;
+    }
+    let home = dirs_home();
+    let blocked = targets.iter().filter(|t| maxsweep_core::purge::protected(&t.path, &home, t.contents_only).is_some()).count();
+    if blocked > 0 {
+        notes.push(format!("{blocked} protected item(s) will be skipped (system or personal data)."));
+    }
+    // Collect warnings once per kind, with an example.
+    let mut typed = mode == Mode::Permanent;
+    let mut kinds: Vec<(&str, String)> = Vec::new();
+    for t in &targets {
+        for (w, needs_typing) in maxsweep_core::purge::warnings(&t.path, &home) {
+            typed |= needs_typing;
+            if !kinds.iter().any(|k| k.0 == w) {
+                kinds.push((w, format::tilde(&t.path)));
+            }
+        }
+    }
+    for (w, example) in &kinds {
+        notes.push(format!("⚠ {example}: {w}"));
     }
     let total: u64 = targets.iter().map(|t| t.size).sum();
     let n = targets.len();
     let sample: Vec<String> = targets.iter().take(4).map(|t| format::tilde(&t.path)).collect();
     let more = if n > 4 { format!("\n…and {} more", n - 4) } else { String::new() };
     let list = format!("{}{}", sample.join("\n"), more);
+    let notes_text = if notes.is_empty() { String::new() } else { format!("{}\n\n", notes.join("\n")) };
     match mode {
         Mode::Trash => {
             ui.set_confirm_title(format!("Move {n} items ({}) to the Trash?", format::size(total)).into());
             ui.set_confirm_body(
-                format!("{list}\n\nYou can put them back from the Trash. The space is freed when you empty it.").into(),
+                format!("{notes_text}{list}\n\nYou can put them back from the Trash (or with RESTORE LAST SWEEP). The space is freed when you empty it.").into(),
             );
             ui.set_confirm_yes_text("MOVE TO TRASH".into());
-            ui.set_confirm_danger(false);
+            ui.set_confirm_danger(typed);
         }
         Mode::Permanent => {
             ui.set_confirm_title(format!("Delete {n} items ({}) for good?", format::size(total)).into());
-            ui.set_confirm_body(format!("{list}\n\nThis cannot be undone.").into());
+            ui.set_confirm_body(format!("{notes_text}{list}\n\nThis cannot be undone.").into());
             ui.set_confirm_yes_text("DELETE FOR GOOD".into());
             ui.set_confirm_danger(true);
         }
     }
+    ui.set_confirm_typed(typed);
     st.pending = Some(state::PendingPurge { targets, cats, mode });
     ui.set_confirm_open(true);
+}
+
+/// Append every moved/deleted item to ~/Library/Application Support/MaxSweep/sweeps.log.
+fn write_log(mode: Mode, r: &Report) {
+    use std::io::Write;
+    // Not in ~/Library/Logs: that folder is itself a junk location and gets emptied.
+    let dir = dirs_home().join("Library/Application Support/MaxSweep");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("sweeps.log")) else { return };
+    let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let how = if mode == Mode::Trash { "trash" } else { "deleted" };
+    for (p, _) in &r.moved {
+        let _ = writeln!(f, "{when}\t{how}\t{}", p.display());
+    }
+    for (p, e) in &r.failed {
+        let _ = writeln!(f, "{when}\tfailed\t{}\t{e}", p.display());
+    }
 }
 
 /// After a purge: update lists, map and totals, and say what happened.
@@ -1147,7 +1231,13 @@ fn finish_purge(
     } else {
         Vec::new()
     };
-    st.forget(&r.removed, &freed_by_cat);
+    let moved: Vec<PathBuf> = r.moved.iter().map(|m| m.0.clone()).collect();
+    st.forget(&r.removed, &moved, &freed_by_cat);
+    write_log(job.mode, r);
+    if job.mode == Mode::Trash && !r.moved.is_empty() {
+        st.last_sweep = r.moved.clone();
+        ui.set_sw_can_restore(true);
+    }
     if let Some(res) = st.last.as_ref() {
         let cats = res.categories;
         set_map(ui, Some(&cats), MapStage::Done);
@@ -1169,8 +1259,13 @@ fn finish_purge(
     if !r.failed.is_empty() {
         msg.push_str(&format!(" • {} could not be removed", r.failed.len()));
     }
-    if !r.skipped.is_empty() {
-        msg.push_str(&format!(" • {} protected, skipped", r.skipped.len()));
+    let changed = r.skipped.iter().filter(|s| s.1 == "changed since the scan").count();
+    let other = r.skipped.len() - changed;
+    if changed > 0 {
+        msg.push_str(&format!(" • {changed} changed since the scan (RESCAN to remove)"));
+    }
+    if other > 0 {
+        msg.push_str(&format!(" • {other} protected, skipped"));
     }
     for (p, e) in &r.failed {
         eprintln!("MaxSweep: could not remove {}: {e}", p.display());
@@ -1335,10 +1430,18 @@ fn show_apps(ui: &AppWindow, st: &mut AppState) {
             }
             let n_on = a.files_on.iter().filter(|x| **x).count();
             ui.set_ap_files_title(format!("ASSOCIATED FILES & LEFTOVERS ({n_on} OF {} SELECTED)", files.len()).into());
-            let big_data = a.info.leftovers.iter().find(|l| l.size > 1_000_000_000);
+            // The biggest leftover is usually the app's own data: say whether it goes too.
+            let big_data = a.info.leftovers.iter().enumerate().find(|(_, l)| l.size > 1_000_000_000);
             ui.set_ap_warning(
                 match big_data {
-                    Some(l) => format!("{} ({}) holds this app's data. It goes to the Trash with the app.", format::tilde(&l.path), format::size(l.size)),
+                    Some((i, l)) if a.files_on.get(i + 1).copied().unwrap_or(false) => format!(
+                        "{} ({}) holds this app's data and is ticked: it goes to the Trash with the app.",
+                        format::tilde(&l.path), format::size(l.size)
+                    ),
+                    Some((_, l)) => format!(
+                        "{} ({}) may hold this app's data. It is not ticked: tick it to remove it too.",
+                        format::tilde(&l.path), format::size(l.size)
+                    ),
                     None => "Everything goes to the Trash, so you can still get it back.".into(),
                 }
                 .into(),

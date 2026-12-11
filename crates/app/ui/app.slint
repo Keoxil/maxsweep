@@ -1,3 +1,4 @@
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { MonoText, PurgeButton, OutlineButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
@@ -38,6 +39,10 @@ component ConfirmDialog inherits Rectangle {
     in property <string> body;
     in property <string> yes-text;
     in property <bool> danger;
+    // The riskiest removals need the word DELETE typed before YES works.
+    in property <bool> typed;
+    property <string> typed-text;  // starts empty every time the dialog opens
+    property <bool> ok: !root.typed || root.typed-text == "DELETE";
     callback yes();
     callback no();
     background: #000000b0;
@@ -58,6 +63,11 @@ component ConfirmDialog inherits Rectangle {
             spacing: 16px;
             Text { text: root.title; color: root.danger ? Theme.danger : Theme.text; font-size: 24px; font-weight: 800; wrap: word-wrap; }
             Text { text: root.body; color: Theme.text-dim; font-size: 15px; wrap: word-wrap; }
+            if root.typed: VerticalLayout {
+                spacing: 6px;
+                Text { text: "Type DELETE to confirm:"; color: Theme.danger; font-size: 14px; font-weight: 700; }
+                LineEdit { placeholder-text: "DELETE"; text <=> root.typed-text; }
+            }
             HorizontalLayout {
                 alignment: end;
                 spacing: 12px;
@@ -65,10 +75,11 @@ component ConfirmDialog inherits Rectangle {
                 OutlineButton { text: "CANCEL"; clicked => { root.no(); } }
                 OutlineButton {
                     text: root.yes-text;
+                    opacity: root.ok ? 1 : 0.35;
                     fg: root.danger ? Theme.danger : #0d0d12;
                     stroke: root.danger ? Theme.danger : #e8e8ee;
                     fill: root.danger ? Theme.danger-bg : #e8e8ee;
-                    clicked => { root.yes(); }
+                    clicked => { if root.ok { root.yes(); } }
                 }
             }
         }
@@ -109,6 +120,7 @@ export component AppWindow inherits Window {
     in property <string> confirm-body;
     in property <string> confirm-yes-text;
     in property <bool> confirm-danger;
+    in property <bool> confirm-typed;
     // Visualizer tab
     in property <string> vz-headline;
     in property <string> vz-status;
@@ -155,6 +167,7 @@ export component AppWindow inherits Window {
     in property <string> sw-keep-text;
     in-out property <int> sw-mode;
     in property <bool> sw-has-selection;
+    in property <bool> sw-can-restore;
     // Apps tab
     in property <bool> ap-loading: true;
     in property <string> ap-headline;
@@ -184,6 +197,7 @@ export component AppWindow inherits Window {
     callback reveal-item(int);
     callback sweep();
     callback sw-execute();
+    callback sw-restore();
     callback open-fda();
     callback ap-pick(int);
     callback ap-toggle(int);
@@ -340,6 +354,8 @@ export component AppWindow inherits Window {
                 keep-text: root.sw-keep-text;
                 mode: root.sw-mode;
                 has-selection: root.sw-has-selection;
+                can-restore: root.sw-can-restore;
+                restore => { root.sw-restore(); }
                 toggle(i) => { root.sw-toggle(i); }
                 reveal(i) => { root.sw-reveal(i); }
                 set-mode(m) => { root.sw-mode = m; }
@@ -429,6 +445,7 @@ export component AppWindow inherits Window {
         body: root.confirm-body;
         yes-text: root.confirm-yes-text;
         danger: root.confirm-danger;
+        typed: root.confirm-typed;
         yes => { root.confirm-yes(); }
         no => { root.confirm-no(); }
     }

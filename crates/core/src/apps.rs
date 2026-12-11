@@ -51,7 +51,7 @@ const LIBRARY_PLACES: &[(&str, &str)] = &[
     ("Library/Logs", "Logs"),
     ("Library/HTTPStorages", "Web Storage"),
     ("Library/WebKit", "Web Data"),
-    ("Library/LaunchAgents", "Background Helper"),
+    ("Library/LaunchAgents", "Background Helper"),  // never pre-ticked (may be loaded)
 ];
 
 /// Every app in /Applications and ~/Applications (and one folder deep, e.g.
@@ -74,9 +74,8 @@ pub fn list_apps(scan: Option<&ScanResult>, home: &Path) -> Vec<AppInfo> {
     let places = library_listing(home);
     let mut apps: Vec<AppInfo> = bundles
         .par_iter()
-        .filter_map(|p| read_app(p, scan, &places))
-        // Safari is part of the sealed system: macOS won't let anyone remove it.
-        .filter(|a| a.bundle_id != "com.apple.Safari")
+        .filter_map(|p| read_app(p, scan, &places, home))
+        .filter(removable_app)
         .collect();
     let used = last_used_dates(&apps.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
     for (a, u) in apps.iter_mut().zip(used) {
@@ -84,6 +83,14 @@ pub fn list_apps(scan: Option<&ScanResult>, home: &Path) -> Vec<AppInfo> {
     }
     apps.sort_by_key(|a| std::cmp::Reverse(a.footprint()));
     apps
+}
+
+/// Apps that are part of macOS are never offered: anything living on the system
+/// volume, and Safari (part of the OS even though it shows in /Applications).
+/// Apple apps you installed yourself (Xcode, iMovie, Pages…) are offered.
+fn removable_app(a: &AppInfo) -> bool {
+    let on_system = fs::canonicalize(&a.path).map_or(true, |p| p.starts_with("/System"));
+    !on_system && a.bundle_id != "com.apple.Safari"
 }
 
 fn is_app(p: &Path) -> bool {
@@ -104,7 +111,7 @@ fn library_listing(home: &Path) -> Vec<(PathBuf, &'static str, Vec<String>)> {
         .collect()
 }
 
-fn read_app(path: &Path, scan: Option<&ScanResult>, places: &[(PathBuf, &'static str, Vec<String>)]) -> Option<AppInfo> {
+fn read_app(path: &Path, scan: Option<&ScanResult>, places: &[(PathBuf, &'static str, Vec<String>)], home: &Path) -> Option<AppInfo> {
     let info = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?;
     let dict = info.as_dictionary()?;
     let get = |k: &str| dict.get(k).and_then(|v| v.as_string()).map(str::to_owned);
@@ -122,8 +129,14 @@ fn read_app(path: &Path, scan: Option<&ScanResult>, places: &[(PathBuf, &'static
         for n in names {
             if belongs_to(n, &bundle_id, &stem) {
                 let p = dir.join(n);
+                // never list what the removal layer would refuse (e.g. Apple apps' containers)
+                if crate::purge::protected(&p, home, false).is_some() {
+                    continue;
+                }
                 let size = size_of(&p, scan);
-                leftovers.push(Leftover { path: p, label, size, exact: is_exact(n, &bundle_id) });
+                // A background helper's plist may still be loaded: listed, never pre-ticked.
+                let exact = is_exact(n, &bundle_id) && *label != "Background Helper";
+                leftovers.push(Leftover { path: p, label, size, exact });
             }
         }
     }

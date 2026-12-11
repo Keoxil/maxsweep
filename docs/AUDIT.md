@@ -54,3 +54,59 @@ up with future Slint releases.
 - Without Full Disk Access, macOS hides Mail, Safari, Messages and the Trash from the scan.
 - System caches under `/Library` and `/private/var/log` usually need admin rights; MaxSweep
   reports them as "could not be removed" instead of asking for a password.
+
+---
+
+# Round 2 — 2026.12.0-beta.2
+
+Goal: make it impossible for MaxSweep to remove something it shouldn't, or to break
+macOS or an app. Every code path that ends in a removal was traced from each tab
+(Scan, Visualizer, Large Files, Sweep, Apps) down to the single removal function, then an
+independent code review pass ran over all crates.
+
+**Result: 22 findings — 9 high, 8 medium, 5 low. All fixed.** 5 new end-to-end tests run on a
+throwaway fake home folder, including a property test over 5,000 generated paths.
+
+## Deletion model: allowlist
+
+`purge()` now accepts a target only if it is (a) a reviewed junk location
+(`junk::is_junk_location`, re-checked whatever the UI sent) or (b) an item you ticked by hand.
+Then: hard blocks (`protected()`), real-path re-check, "unchanged since the scan" check,
+no links followed, no crossing into another disk.
+
+| # | Severity | Finding | Fix |
+|---|----------|---------|-----|
+| 1 | High | Credentials and macOS personal data were removable if picked by hand (`~/.ssh`, keychains, Mail, Messages, Safari, Calendars, privacy database…). | New `HOME_BLOCK` list: never removable, including everything inside. |
+| 2 | High | Apple apps' own data (`~/Library/Containers/com.apple.*`, `group.com.apple.*`, `Preferences/com.apple.*`, `Application Support/com.apple.*`) was removable. | Blocked by prefix. |
+| 3 | High | Emptying `~/Library/Caches` also emptied macOS's own caches (iCloud, CloudKit, Photos, Maps…), which causes re-downloads and broken sync. | Apple caches are always left in place when emptying a folder. |
+| 4 | High | A junk target was trusted as such: a forged target could empty any non-blocked folder. | Allowlist: junk targets must match a reviewed rule (test with forged targets). |
+| 5 | High | Duplicates were offered inside `.git`, `~/Library`, dependency folders, package internals and `/opt/homebrew`: removing one copy breaks a repo, app or tool. | Duplicates only in your own files: inside home, not `~/Library`, hidden, dependency/build folders or packages. |
+| 6 | High | Cloud-only (dataless) iCloud/Dropbox files were read to compare duplicates, downloading them. | `SF_DATALESS` files are never hashed. |
+| 7 | High | Ticking the original and every spare copy in Large Files removed all copies. | The original is always kept; the dialog says so. |
+| 8 | High | (review) My own recursive delete re-opened the symlink race fixed by std (CVE-2022-21658). | Back to std `remove_dir_all`, after a read-only cross-disk check. |
+| 9 | High | (review) RESTORE could put back a different item with the same name. | Items are matched by inode. |
+| 10 | Medium | Permanent delete could descend into a disk or cloud drive mounted inside the folder. | Refused if any folder inside is on another device. |
+| 11 | Medium | An item that changed after the scan could still be removed. | Picked items must have the same modification time as when scanned. |
+| 12 | Medium | Running apps were only warned about. | Running apps are left out of an uninstall. |
+| 13 | Medium | Background helpers (LaunchAgents) were pre-ticked although their plist may be loaded. | Listed, never pre-ticked. |
+| 14 | Medium | Risky picks had no stronger confirmation. | Cloud drives, photo/music libraries, iPhone backups, VM disks, git repos (also inside a picked folder) and every "delete for good" require typing DELETE. |
+| 15 | Medium | Items ticked under another Large Files filter were removed without being counted. | Totals cover every ticked item. |
+| 16 | Medium | (review) The sweep log lived in `~/Library/Logs`, which the default sweep empties. | Moved to `~/Library/Application Support/MaxSweep/sweeps.log`. |
+| 17 | Medium | (review) After emptying a cache folder, lists and Visualizer did not match what was removed. | Updated from the exact list of removed items. |
+| 18 | Low | Defaults: several categories were ticked although costly to rebuild. | Off by default: Xcode Archives, Simulator caches, `~/.cache`, Safari cache, system logs/caches, deleted accounts, node_modules. Each rule documents why. |
+| 19 | Low | No undo after a Trash sweep. | Every action is logged; RESTORE LAST SWEEP puts the last Trash sweep back. |
+| 20 | Low | (review) Xcode and other Apple apps installed by you vanished from the uninstaller. | Only apps on the system volume and Safari are hidden. |
+| 21 | Low | (review) Apple apps showed leftovers that can never be removed. | Leftovers the removal layer would refuse are not listed. |
+| 22 | Low | (review) Toast that never cleared; every skip called "protected". | Timer always runs; skips grouped ("changed since the scan, RESCAN"). |
+
+## Tests added (`crates/core/tests/fake_home.rs`)
+
+- `ticking_every_junk_entry_never_touches_anything_else`: worst case, every junk entry
+  ticked plus forged targets, deleted for good; keychain, `.ssh`, Mail, Apple caches, app and
+  VS Code `node_modules`, documents and a link's target outside home all survive.
+- `duplicates_only_where_removing_a_copy_is_safe`
+- `risky_picks_need_a_typed_confirmation`, `a_parent_folder_of_a_repo_needs_typed_confirmation`
+- `guard_holds_for_generated_paths` (5,000 generated paths)
+
+Totals: 22 tests passing, `cargo clippy --all-targets -- -D warnings` clean, `cargo audit`
+0 vulnerabilities.

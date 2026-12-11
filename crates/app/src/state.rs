@@ -45,6 +45,8 @@ pub struct LargeEntry {
     pub size: u64,
     /// Most recent of last access / last change.
     pub used: Option<SystemTime>,
+    /// Last change seen by the scan (removal is refused if it changed since).
+    pub modified: Option<SystemTime>,
     /// For a duplicate: the copy we suggest keeping.
     pub original: Option<PathBuf>,
     pub selected: bool,
@@ -85,6 +87,8 @@ pub struct AppState {
     pub sw_rows: Vec<SweepTarget>,
     /// A removal waiting for the user to confirm it.
     pub pending: Option<PendingPurge>,
+    /// Items the last Trash sweep moved, with their inodes (RESTORE LAST SWEEP).
+    pub last_sweep: Vec<(PathBuf, u64)>,
     /// Apps tab
     pub apps: Vec<AppEntry>,
     pub orphans: Vec<(Leftover, bool)>,
@@ -166,6 +170,7 @@ impl AppState {
                 category: it.category,
                 size: it.size,
                 used: used(it.accessed, it.modified),
+                modified: it.modified,
                 original: None,
                 selected: false,
             })
@@ -184,6 +189,7 @@ impl AppState {
                     path: p.clone(),
                     size: g.size,
                     used: *m,
+                    modified: *m,
                     original: Some(keep.clone()),
                     selected: false,
                 });
@@ -199,9 +205,8 @@ impl AppState {
         self.junk = junk
             .into_iter()
             .map(|e| {
-                // node_modules may be a project you work on; a deleted account's data is
-                // someone's files: both are listed but never pre-ticked.
-                let on = !e.path.ends_with("node_modules") && e.group != JunkGroup::DeletedUsers;
+                // each rule says whether it is safe to tick by default (see junk.rs)
+                let on = e.default_on;
                 (e, on)
             })
             .collect();
@@ -209,13 +214,15 @@ impl AppState {
 
     /// Drop removed paths from every list. When space was really freed
     /// (`freed_by_cat`), take it off the map totals too.
-    pub fn forget(&mut self, removed: &[PathBuf], freed_by_cat: &[(Category, u64)]) {
-        let gone = |p: &PathBuf| removed.iter().any(|r| p.starts_with(r));
+    /// `targets_done` are the targets that went through; `moved` every single item
+    /// actually removed (for an emptied cache folder: its children, not the folder).
+    pub fn forget(&mut self, targets_done: &[PathBuf], moved: &[PathBuf], freed_by_cat: &[(Category, u64)]) {
+        let gone = |p: &PathBuf| moved.iter().any(|r| p.starts_with(r));
         self.items.retain(|e| !gone(&e.item.path));
         self.large.retain(|e| !gone(&e.path));
         // A duplicate whose original was removed is no longer a spare copy.
         self.large.retain(|e| e.original.as_ref().is_none_or(|o| !gone(o)));
-        self.junk.retain(|e| !removed.contains(&e.0.path));
+        self.junk.retain(|e| !targets_done.contains(&e.0.path));
         self.apps.retain(|a| !gone(&a.info.path));
         for a in &mut self.apps {
             // Leftovers removed on their own (app kept): drop them from the inspector.
@@ -229,7 +236,7 @@ impl AppState {
         self.orphans.retain(|o| !gone(&o.0.path));
         if let Some(r) = self.last.as_mut() {
             // Keep the scan tree (Visualizer) in step with the disk.
-            for p in removed {
+            for p in moved {
                 r.remove_path(p);
             }
             for &(c, b) in freed_by_cat {
@@ -289,9 +296,10 @@ impl AppState {
         }
     }
 
-    /// (selected bytes, unselected bytes) in the Large Files list (current filter).
+    /// (selected bytes, unselected bytes) over the whole Large Files list: items
+    /// ticked under another filter still count, because SWEEP removes them too.
     pub fn lf_totals(&self) -> (u64, u64) {
-        self.lf_view.iter().map(|&i| &self.large[i]).fold((0, 0), |(s, k), e| {
+        self.large.iter().fold((0, 0), |(s, k), e| {
             if e.selected { (s + e.size, k) } else { (s, k + e.size) }
         })
     }

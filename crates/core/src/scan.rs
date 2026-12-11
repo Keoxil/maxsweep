@@ -2,6 +2,7 @@ use crate::category::{self, Category};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
+use std::os::darwin::fs::MetadataExt as _;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,6 +76,8 @@ pub struct ScanOptions {
     pub skip: Vec<PathBuf>,
     /// Files smaller than this are never checked for duplicates.
     pub dup_min_size: u64,
+    /// Home folder to use instead of the real one (tests).
+    pub home: Option<PathBuf>,
 }
 
 impl Default for ScanOptions {
@@ -96,6 +99,7 @@ impl Default for ScanOptions {
             .map(PathBuf::from)
             .collect(),
             dup_min_size: 1_000_000,
+            home: None,
         }
     }
 }
@@ -135,7 +139,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
     let shared = Shared {
         opts,
         progress,
-        home: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/Users")),
+        home: opts.home.clone().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/Users")),
         items: Mutex::new(Vec::new()),
         inodes: Mutex::new(HashSet::new()),
         dups: Mutex::new(Vec::new()),
@@ -213,6 +217,18 @@ fn ctx_for_dir(path: &Path, name: &str, parent: Ctx, home: &Path) -> Ctx {
     }
 }
 
+/// Folders where a duplicate copy is the user's own file: inside home, not in
+/// ~/Library, hidden folders (.git…), dependency or build output folders.
+fn dup_area(dir: &Path, home: &Path) -> bool {
+    const SKIP: &[&str] = &["node_modules", "target", "build", "dist", "Pods", "DerivedData", "vendor", "venv", "__pycache__", "site-packages"];
+    let Ok(rel) = dir.strip_prefix(home) else { return false };
+    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    if parts.clone().next().is_some_and(|f| f == "Library") {
+        return false;
+    }
+    !parts.any(|c| c.starts_with('.') || SKIP.contains(&c.as_ref()) || c.contains('.') && crate::category::is_package_dir(&c))
+}
+
 fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
     let mut node = Node {
         name: dir.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(),
@@ -234,8 +250,8 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
 
     let mut subdirs: Vec<(PathBuf, Ctx)> = Vec::new();
     let mut local_cats = [0u64; Category::ALL.len()];
-    // Duplicates inside app bundles or the OS are not the user's to remove.
-    let dup_ok = !ctx.in_package && ctx.cat != Category::System;
+    // Duplicates are only offered where removing a copy can't break anything.
+    let dup_ok = !ctx.in_package && ctx.cat != Category::System && dup_area(dir, &sh.home);
     let mut local_dups = Vec::new();
     for entry in rd.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
@@ -277,7 +293,9 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
         };
         local_cats[cat.index()] += alloc;
         node.leaves.push(Leaf { name: name.as_str().into(), size: alloc, cat, color: category::leaf_color(&name, cat) });
-        if dup_ok && ft.is_file() && md.len() >= sh.opts.dup_min_size {
+        // Cloud-only ("dataless") files would be downloaded just to compare them.
+        const SF_DATALESS: u32 = 0x4000_0000;
+        if dup_ok && ft.is_file() && md.len() >= sh.opts.dup_min_size && md.st_flags() & SF_DATALESS == 0 {
             local_dups.push((path.clone(), md.len(), md.modified().ok()));
         }
 

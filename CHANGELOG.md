@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.0-beta.2 — safety release
+
+- Allowlist removal model: only reviewed junk locations or items you tick by hand.
+- Never removable: credentials (`~/.ssh`, keychains…), Mail, Messages, Safari, Calendars,
+  Apple apps' data and macOS's own caches.
+- Typed DELETE for cloud drives, photo/music libraries, iPhone backups, VM disks, git repos
+  and every delete-for-good.
+- Duplicates only among your own files; the last copy is always kept; cloud-only files
+  are never downloaded.
+- Permanent delete never crosses into another disk; items changed since the scan are left alone.
+- Running apps are never uninstalled; background helpers never pre-ticked.
+- Sweep log and RESTORE LAST SWEEP.
+- Safer defaults in Sweep (costly-to-rebuild caches off).
+- See docs/AUDIT.md, Round 2.
+
 ## 2026.12.0-beta.1 — first public beta
 
 - Whole-drive scan with a live block map by category.

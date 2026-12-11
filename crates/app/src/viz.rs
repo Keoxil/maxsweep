@@ -32,7 +32,7 @@ pub struct Viz {
     pub rows: Vec<Vec<u32>>,
     pub selected: Option<Sel>,
     /// Paths ticked for purge: size and category.
-    pub marked: BTreeMap<PathBuf, (u64, Category)>,
+    pub marked: BTreeMap<PathBuf, (u64, Category, Option<std::time::SystemTime>)>,
 }
 
 const ROW_H: f32 = 34.0;
@@ -472,7 +472,8 @@ pub fn toggle_mark(ui: &AppWindow, st: &mut AppState, sel: &Sel) {
         return; // never offer the whole drive
     }
     if st.viz.marked.remove(&path).is_none() {
-        st.viz.marked.insert(path, (size, cat));
+        let modified = std::fs::symlink_metadata(&path).and_then(|m| m.modified()).ok();
+        st.viz.marked.insert(path, (size, cat, modified));
     }
     show_tree(ui, st);
     show_selection(ui, st);
@@ -497,8 +498,8 @@ pub fn sel_reveal(st: &AppState) {
 }
 
 /// What the purge bar removes on this tab.
-pub fn marked_targets(st: &AppState) -> Vec<(PathBuf, u64, Category)> {
-    st.viz.marked.iter().map(|(p, (s, c))| (p.clone(), *s, *c)).collect()
+pub fn marked_targets(st: &AppState) -> Vec<crate::Picked> {
+    st.viz.marked.iter().map(|(p, (s, c, m))| (p.clone(), *s, *c, *m)).collect()
 }
 
 /// After a purge: the tree changed shape, so indices are stale. Start clean.

@@ -1,8 +1,15 @@
-//! The only module that removes anything. Every path goes through `protected()`
-//! first, so system folders and your top-level folders can never be removed.
+//! The only module that removes anything.
+//!
+//! Allowlist model: a target is accepted only if it is (a) a reviewed junk
+//! location from `junk.rs` or (b) something the user picked by hand in a list.
+//! On top of that every path must pass `protected()` (hard blocks), is re-checked
+//! on its real location right before removal, must not have changed since the
+//! scan, and removal never follows links or crosses into another disk.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// How to remove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,9 +20,21 @@ pub enum Mode {
     Permanent,
 }
 
+/// Why a target may be removed at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A reviewed junk location (Sweep tab). Re-validated against `junk.rs`.
+    Junk,
+    /// Something the user ticked by hand in a list (file, folder, app, leftover).
+    Picked,
+}
+
 /// Something to remove.
 #[derive(Debug, Clone)]
 pub struct Target {
+    pub origin: Origin,
+    /// Last-modified time seen by the scan: if the item changed since, it is left alone.
+    pub modified: Option<SystemTime>,
     pub path: PathBuf,
     /// Remove what is inside but keep the folder (e.g. ~/Library/Caches).
     pub contents_only: bool,
@@ -26,6 +45,17 @@ pub struct Target {
     pub keep: Vec<PathBuf>,
 }
 
+impl Target {
+    /// Something the user picked by hand.
+    pub fn picked(path: PathBuf, size: u64, modified: Option<SystemTime>) -> Self {
+        Target { origin: Origin::Picked, modified, path, contents_only: false, size, keep: vec![] }
+    }
+    /// A junk location from the Sweep tab.
+    pub fn junk(path: PathBuf, contents_only: bool, size: u64, keep: Vec<PathBuf>) -> Self {
+        Target { origin: Origin::Junk, modified: None, path, contents_only, size, keep }
+    }
+}
+
 /// What happened.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -33,6 +63,9 @@ pub struct Report {
     pub freed: u64,
     pub failed: Vec<(PathBuf, String)>,
     pub skipped: Vec<(PathBuf, &'static str)>,
+    /// Every single item actually moved or deleted, with its inode (for the undo
+    /// log, and so RESTORE puts back exactly that item and not a namesake).
+    pub moved: Vec<(PathBuf, u64)>,
 }
 
 /// Folders that must never be removed themselves (their contents may be,
@@ -51,6 +84,26 @@ const HOME_NEVER: &[&str] = &[
     "Library/Caches", "Library/Logs", "Library/Developer",
 ];
 
+/// Inside your home, these and everything below them are never removed:
+/// credentials, the keychain, privacy databases and Apple apps' own data.
+const HOME_BLOCK: &[&str] = &[
+    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".password-store", ".config/gh",
+    "Library/Keychains", "Library/Accounts", "Library/Security", "Library/Sharing",
+    "Library/Application Support/com.apple.TCC", "Library/Application Support/com.apple.sharedfilelist",
+    "Library/Application Support/AddressBook", "Library/Application Support/CallHistoryDB",
+    "Library/Mail", "Library/Messages", "Library/Safari", "Library/Calendars", "Library/Reminders",
+    "Library/Cookies", "Library/IdentityServices", "Library/Suggestions", "Library/Biome",
+    "Library/Daemon Containers", "Library/Autosave Information", "Library/Mobile Documents/com~apple~CloudDocs",
+];
+
+/// Under these folders, entries named with Apple's own prefix belong to macOS.
+const APPLE_OWNED_IN: &[(&str, &str)] = &[
+    ("Library/Containers", "com.apple."),
+    ("Library/Group Containers", "group.com.apple."),
+    ("Library/Preferences", "com.apple."),
+    ("Library/Application Support", "com.apple."),
+];
+
 /// Outside your home, only these trees may be touched at all.
 const SYSTEM_ALLOWED: &[&str] =
     &["/Library/Caches", "/Library/Logs", "/private/var/log", "/Applications", "/Users/Deleted Users"];
@@ -66,6 +119,16 @@ pub fn protected(path: &Path, home: &Path, contents_only: bool) -> Option<&'stat
     if let Ok(rel) = path.strip_prefix(home) {
         if HOME_NEVER.iter().any(|p| rel == Path::new(p)) && !contents_only {
             return Some("one of your main folders");
+        }
+        if HOME_BLOCK.iter().any(|p| rel.starts_with(p)) {
+            return Some("passwords, keys or personal data macOS relies on");
+        }
+        for (dir, prefix) in APPLE_OWNED_IN {
+            if let Ok(inner) = rel.strip_prefix(dir) {
+                if inner.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with(prefix)) {
+                    return Some("belongs to macOS or an Apple app");
+                }
+            }
         }
         if rel.as_os_str().is_empty() {
             return Some("your home folder");
@@ -97,6 +160,11 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
             report.skipped.push((t.path.clone(), why));
             continue;
         }
+        // Allowlist: junk targets must still be a reviewed junk location.
+        if t.origin == Origin::Junk && !crate::junk::is_junk_location(&t.path, home) {
+            report.skipped.push((t.path.clone(), "not a known junk location"));
+            continue;
+        }
         // Re-check right before removing, on the real path: a folder on the way
         // could be a link pointing somewhere else (a protected place, another disk).
         match real_path(&t.path) {
@@ -117,6 +185,14 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
             report.skipped.push((t.path.clone(), "not a plain folder (link?)"));
             continue;
         }
+        // Never act on something that changed after the scan looked at it.
+        if let (Some(seen), false) = (t.modified, t.contents_only) {
+            let now = fs::symlink_metadata(&t.path).and_then(|m| m.modified()).ok();
+            if now != Some(seen) {
+                report.skipped.push((t.path.clone(), "changed since the scan"));
+                continue;
+            }
+        }
         if mode == Mode::Trash && t.path.starts_with(&trash_dir) {
             report.skipped.push((t.path.clone(), "already in the Trash"));
             continue;
@@ -128,6 +204,9 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
                     .flatten()
                     .map(|e| e.path())
                     .filter(|v| !t.keep.iter().any(|k| k.starts_with(v)))
+                    // macOS's own caches (iCloud, CloudKit, Photos, Maps…) stay: removing
+                    // them triggers re-downloads or breaks sync until the next login.
+                    .filter(|v| !is_apple_cache(v))
                     .collect(),
                 Err(e) => {
                     report.failed.push((t.path.clone(), e.to_string()));
@@ -139,9 +218,13 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
         };
         let mut ok = true;
         for v in &victims {
-            if let Err(e) = remove_one(v, mode) {
-                ok = false;
-                report.failed.push((v.clone(), e));
+            let ino = fs::symlink_metadata(v).map(|m| m.ino()).unwrap_or(0);
+            match remove_one(v, mode) {
+                Ok(()) => report.moved.push((v.clone(), ino)),
+                Err(e) => {
+                    ok = false;
+                    report.failed.push((v.clone(), e));
+                }
             }
         }
         if ok {
@@ -150,6 +233,107 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
         }
     }
     report
+}
+
+fn is_apple_cache(p: &Path) -> bool {
+    let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    n.starts_with("com.apple.") || n == "CloudKit" || n == "FamilyCircle" || n == "GeoServices"
+}
+
+/// Put items moved to the Trash back where they were. Each item is found in
+/// ~/.Trash by its inode (a moved file keeps it), so a namesake already in the
+/// Trash is never restored by mistake. Needs Full Disk Access to read ~/.Trash.
+/// Returns (restored, not found).
+pub fn restore_from_trash(items: &[(PathBuf, u64)], home: &Path) -> (usize, usize) {
+    let trash = home.join(".Trash");
+    let in_trash: Vec<(PathBuf, u64)> = fs::read_dir(&trash)
+        .map(|rd| rd.flatten().filter_map(|e| Some((e.path(), fs::symlink_metadata(e.path()).ok()?.ino()))).collect())
+        .unwrap_or_default();
+    let (mut ok, mut missing) = (0, 0);
+    for (orig, ino) in items {
+        let found = in_trash.iter().find(|(_, i)| *i == *ino && *ino != 0);
+        let parent_ok = orig.parent().is_some_and(|p| p.is_dir());
+        match found {
+            Some((p, _)) if parent_ok && fs::symlink_metadata(orig).is_err() && fs::rename(p, orig).is_ok() => ok += 1,
+            _ => missing += 1,
+        }
+    }
+    (ok, missing)
+}
+
+/// Things worth a second look before removing, shown in the confirmation.
+/// Returns (warning, needs a typed confirmation).
+pub fn warnings(path: &Path, home: &Path) -> Vec<(&'static str, bool)> {
+    let mut out = Vec::new();
+    let s = path.to_string_lossy();
+    let rel = path.strip_prefix(home).ok();
+    let under = |p: &str| rel.is_some_and(|r| r.starts_with(p));
+    if under("Library/Mobile Documents") || under("Library/CloudStorage") {
+        out.push(("in iCloud / a cloud drive: it is removed on every device", true));
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ["photoslibrary", "photolibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "lrlibrary"].contains(&ext.as_str()) {
+        out.push(("a whole photo / music / video library", true));
+    }
+    if s.contains("/MobileSync/Backup") {
+        out.push(("an iPhone / iPad backup", true));
+    }
+    if ["utm", "vmwarevm", "pvm", "vdi", "vmdk", "qcow2"].contains(&ext.as_str()) || s.contains("/.tart/") || s.ends_with("Docker.raw") {
+        out.push(("a virtual machine disk: everything inside that VM is lost", true));
+    }
+    if ext == "app" {
+        out.push(("an application", false));
+    } else if under("Library") {
+        out.push(("app data in ~/Library: the app may lose settings or documents", false));
+    }
+    // A folder can hold any of the above deeper down: look inside (bounded).
+    let inner = markers_inside(path);
+    if inner.git || path.join(".git").exists() {
+        out.push(("contains a git repository: unpushed work would be lost", true));
+    }
+    if inner.library && !out.iter().any(|w| w.0.contains("library")) {
+        out.push(("contains a photo / music / video library", true));
+    }
+    if (inner.vm || s.ends_with("/.tart")) && !out.iter().any(|w| w.0.contains("virtual")) {
+        out.push(("contains virtual machine disks", true));
+    }
+    out
+}
+
+#[derive(Default)]
+struct Markers {
+    git: bool,
+    library: bool,
+    vm: bool,
+}
+
+/// Look up to 4 levels / 20 000 entries inside a folder for risky contents.
+fn markers_inside(dir: &Path) -> Markers {
+    let mut m = Markers::default();
+    if !fs::symlink_metadata(dir).map(|md| md.is_dir()).unwrap_or(false) {
+        return m;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0)];
+    let mut seen = 0;
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 20_000 {
+                return m;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let ext = name.rsplit_once('.').map(|x| x.1.to_string()).unwrap_or_default();
+            m.git |= name == ".git";
+            m.library |= ["photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "lrlibrary"].contains(&ext.as_str());
+            m.vm |= ["utm", "vmwarevm", "pvm", "vdi", "vmdk", "qcow2"].contains(&ext.as_str()) || name == ".tart" || name == "docker.raw";
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir && depth < 4 && name != ".git" {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    m
 }
 
 /// Targets inside another target are already covered by it: keep only the outer one.
@@ -177,19 +361,43 @@ fn own_bundle() -> Option<PathBuf> {
 }
 
 /// Remove one thing. Links are removed themselves, never followed; folders are
-/// removed with std's remove_dir_all, which does not follow links inside them.
+/// removed with std's remove_dir_all (link-safe) after a cross-disk check.
 fn remove_one(path: &Path, mode: Mode) -> Result<(), String> {
     match mode {
         Mode::Trash => to_trash(path),
         Mode::Permanent => {
             let md = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
             if md.is_dir() {
+                // Check no folder inside sits on another disk, then let std remove the
+                // tree: its remove_dir_all never follows links, even if one is swapped in.
+                if let Some(other) = other_disk_inside(path, md.dev()) {
+                    return Err(format!("{} is on another disk; nothing removed", other.display()));
+                }
                 fs::remove_dir_all(path).map_err(|e| e.to_string())
             } else {
                 fs::remove_file(path).map_err(|e| e.to_string())
             }
         }
     }
+}
+
+/// A folder inside `dir` that is on another disk (a mounted drive or cloud
+/// drive), if any. Read-only walk; links are not followed.
+fn other_disk_inside(dir: &Path, dev: u64) -> Option<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).ok()?.flatten() {
+            let p = e.path();
+            let Ok(md) = fs::symlink_metadata(&p) else { continue };
+            if md.is_dir() {
+                if md.dev() != dev {
+                    return Some(p);
+                }
+                stack.push(p);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -237,9 +445,9 @@ mod tests {
         fs::create_dir_all(cache.join("kept")).unwrap(); // an unticked cache inside
         fs::write(home.join("big.dmg"), [0u8; 10]).unwrap();
         let targets = vec![
-            Target { path: cache.clone(), contents_only: true, size: 10, keep: vec![cache.join("kept")] },
-            Target { path: home.join("big.dmg"), contents_only: false, size: 10, keep: vec![] },
-            Target { path: home.join("Documents"), contents_only: false, size: 0, keep: vec![] },
+            Target::junk(cache.clone(), true, 10, vec![cache.join("kept")]),
+            Target::picked(home.join("big.dmg"), 10, None),
+            Target::picked(home.join("Documents"), 0, None),
         ];
         let r = purge(&targets, Mode::Permanent, &home);
         assert_eq!(r.freed, 20);
@@ -264,7 +472,7 @@ mod trash_test {
         let home = dirs::home_dir().unwrap();
         let f = home.join(format!("maxsweep-trash-test-{}.txt", std::process::id()));
         fs::write(&f, b"MaxSweep test file, safe to delete").unwrap();
-        let r = purge(&[Target { path: f.clone(), contents_only: false, size: 1, keep: vec![] }], Mode::Trash, &home);
+        let r = purge(&[Target::picked(f.clone(), 1, None)], Mode::Trash, &home);
         assert!(r.failed.is_empty(), "{:?}", r.failed);
         assert!(!f.exists());
     }
@@ -289,7 +497,7 @@ mod guard_tests {
         fs::write(outside.join("precious.txt"), b"keep").unwrap();
         fs::create_dir_all(h.join("Library")).unwrap();
         std::os::unix::fs::symlink(&outside, h.join("Library/Caches")).unwrap();
-        let t = Target { path: h.join("Library/Caches"), contents_only: true, size: 4, keep: vec![] };
+        let t = Target::junk(h.join("Library/Caches"), true, 4, vec![]);
         let r = purge(&[t], Mode::Permanent, &h);
         assert!(outside.join("precious.txt").exists(), "the link's target must survive");
         assert_eq!(r.freed, 0);
@@ -303,7 +511,7 @@ mod guard_tests {
         fs::create_dir_all(&real).unwrap();
         fs::write(real.join("a.txt"), b"keep").unwrap();
         std::os::unix::fs::symlink(&real, h.join("link")).unwrap();
-        let t = Target { path: h.join("link"), contents_only: false, size: 1, keep: vec![] };
+        let t = Target::picked(h.join("link"), 1, None);
         purge(&[t], Mode::Permanent, &h);
         assert!(!h.join("link").exists());
         assert!(real.join("a.txt").exists(), "only the link goes, not what it points to");
@@ -317,7 +525,7 @@ mod guard_tests {
         fs::create_dir_all(&elsewhere).unwrap();
         fs::write(elsewhere.join("f.bin"), b"keep").unwrap();
         std::os::unix::fs::symlink(&elsewhere, h.join("door")).unwrap();
-        let t = Target { path: h.join("door/f.bin"), contents_only: false, size: 4, keep: vec![] };
+        let t = Target::picked(h.join("door/f.bin"), 4, None);
         let r = purge(&[t], Mode::Permanent, &h);
         assert!(elsewhere.join("f.bin").exists(), "files reached through a link outside home stay");
         assert_eq!(r.skipped.len(), 1);
@@ -331,8 +539,8 @@ mod guard_tests {
         fs::create_dir_all(h.join("proj/sub")).unwrap();
         fs::write(h.join("proj/sub/x"), b"1").unwrap();
         let ts = vec![
-            Target { path: h.join("proj"), contents_only: false, size: 10, keep: vec![] },
-            Target { path: h.join("proj/sub"), contents_only: false, size: 4, keep: vec![] },
+            Target::picked(h.join("proj"), 10, None),
+            Target::picked(h.join("proj/sub"), 4, None),
         ];
         let r = purge(&ts, Mode::Permanent, &h);
         assert_eq!(r.freed, 10);

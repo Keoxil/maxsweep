@@ -56,40 +56,43 @@ pub struct JunkEntry {
     pub path: PathBuf,
     pub note: &'static str,
     pub size: u64,
+    /// Ticked when the Sweep tab opens. Only low-risk, quickly rebuilt caches are.
+    pub default_on: bool,
 }
 
 use JunkGroup::*;
 
 /// Known locations. "~/" means the user's home folder.
 /// More specific paths win: a parent only counts what its listed children don't.
-const RULES: &[(JunkGroup, &str, &str)] = &[
-    (SystemCaches, "~/Library/Caches", "App caches, rebuilt automatically"),
-    (SystemCaches, "~/Library/Logs", "App logs & crash reports"),
-    (SystemCaches, "/Library/Caches", "Shared caches"),
-    (SystemCaches, "/Library/Logs", "System logs & diagnostics"),
-    (SystemCaches, "/private/var/log", "System logs"),
-    (Developer, "~/Library/Developer/Xcode/DerivedData", "Build cache"),
-    (Developer, "~/Library/Developer/Xcode/Archives", "Old app archives"),
-    (Developer, "~/Library/Developer/Xcode/iOS DeviceSupport", "Symbols for old iOS versions"),
-    (Developer, "~/Library/Developer/CoreSimulator/Caches", "Simulator caches"),
-    (Developer, "~/Library/Caches/com.apple.dt.Xcode", "Xcode cache"),
-    (Browser, "~/Library/Caches/Google/Chrome", "Browser cache"),
-    (Browser, "~/Library/Caches/com.apple.Safari", "Browser cache"),
-    (Browser, "~/Library/Caches/Firefox", "Browser cache"),
-    (Browser, "~/Library/Caches/com.spotify.client", "Offline audio cache"),
-    (Browser, "~/Library/Application Support/discord/Cache", "Discord cache"),
-    (Browser, "~/Library/Application Support/Code/Cache", "VS Code cache"),
-    (Browser, "~/Library/Application Support/Code/CachedData", "VS Code cache"),
-    (PackageManagers, "~/.npm/_cacache", "npm download cache"),
-    (PackageManagers, "~/Library/Caches/Homebrew", "Old Homebrew downloads"),
-    (PackageManagers, "~/Library/Caches/pip", "pip download cache"),
-    (PackageManagers, "~/Library/Caches/Yarn", "Yarn cache"),
-    (PackageManagers, "~/Library/pnpm/store", "pnpm store"),
-    (PackageManagers, "~/.cargo/registry/cache", "Rust crate downloads"),
-    (PackageManagers, "~/.gradle/caches", "Gradle cache"),
-    (PackageManagers, "~/.cache", "Command-line tool caches"),
-    (Trash, "~/.Trash", "Files already in the Trash"),
-    (DeletedUsers, "/Users/Deleted Users", "Data left by a removed macOS account"),
+/// (group, location, what it is, ticked by default)
+const RULES: &[(JunkGroup, &str, &str, bool)] = &[
+    (SystemCaches, "~/Library/Caches", "App caches, rebuilt automatically", true),
+    (SystemCaches, "~/Library/Logs", "App logs & crash reports", true),
+    (SystemCaches, "/Library/Caches", "Shared caches", false),  // off: needs admin rights
+    (SystemCaches, "/Library/Logs", "System logs & diagnostics", false),  // off: needs admin rights
+    (SystemCaches, "/private/var/log", "System logs", false),  // off: needs admin rights
+    (Developer, "~/Library/Developer/Xcode/DerivedData", "Build cache", true),
+    (Developer, "~/Library/Developer/Xcode/Archives", "Old app archives", false),  // off: needed to read crash reports of apps you shipped
+    (Developer, "~/Library/Developer/Xcode/iOS DeviceSupport", "Symbols for old iOS versions", true),
+    (Developer, "~/Library/Developer/CoreSimulator/Caches", "Simulator caches", false),  // off: simulators rebuild them slowly
+    (Developer, "~/Library/Caches/com.apple.dt.Xcode", "Xcode cache", true),
+    (Browser, "~/Library/Caches/Google/Chrome", "Browser cache", true),
+    (Browser, "~/Library/Caches/com.apple.Safari", "Browser cache", false),  // off: Apple app cache, only when you choose
+    (Browser, "~/Library/Caches/Firefox", "Browser cache", true),
+    (Browser, "~/Library/Caches/com.spotify.client", "Offline audio cache", true),
+    (Browser, "~/Library/Application Support/discord/Cache", "Discord cache", true),
+    (Browser, "~/Library/Application Support/Code/Cache", "VS Code cache", true),
+    (Browser, "~/Library/Application Support/Code/CachedData", "VS Code cache", true),
+    (PackageManagers, "~/.npm/_cacache", "npm download cache", true),
+    (PackageManagers, "~/Library/Caches/Homebrew", "Old Homebrew downloads", true),
+    (PackageManagers, "~/Library/Caches/pip", "pip download cache", true),
+    (PackageManagers, "~/Library/Caches/Yarn", "Yarn cache", true),
+    (PackageManagers, "~/Library/pnpm/store", "pnpm store", true),
+    (PackageManagers, "~/.cargo/registry/cache", "Rust crate downloads", true),
+    (PackageManagers, "~/.gradle/caches", "Gradle cache", true),
+    (PackageManagers, "~/.cache", "Command-line tool caches", false),  // off: tools keep big downloads here (AI models…)
+    (Trash, "~/.Trash", "Files already in the Trash", true),
+    (DeletedUsers, "/Users/Deleted Users", "Data left by a removed macOS account", false),  // off: someone's personal files
 ];
 
 /// Folder names that are always rebuildable output, wherever they appear.
@@ -101,13 +104,10 @@ const MIN_SIZE: u64 = 1_000_000;
 /// Everything reclaimable found in `r`, biggest first.
 pub fn find_junk(r: &ScanResult, home: &Path) -> Vec<JunkEntry> {
     let mut out: Vec<JunkEntry> = Vec::new();
-    for &(group, raw, note) in RULES {
-        let path = match raw.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None => PathBuf::from(raw),
-        };
+    for &(group, raw, note, default_on) in RULES {
+        let path = rule_path(raw, home);
         if let Some(node) = find_node(&r.root, &r.root_path, &path) {
-            out.push(JunkEntry { group, path, note, size: node.size });
+            out.push(JunkEntry { group, path, note, size: node.size, default_on });
         }
     }
     // node_modules & co. anywhere (only the outermost one of a nest).
@@ -123,7 +123,7 @@ pub fn find_junk(r: &ScanResult, home: &Path) -> Vec<JunkEntry> {
                 continue; // apps, ~/Library and dot-folders keep their node_modules
             }
             if let Some(&(_, note)) = REBUILDABLE_DIRS.iter().find(|(n, _)| **n == *c.name) {
-                out.push(JunkEntry { group: PackageManagers, path: p, note, size: c.size });
+                out.push(JunkEntry { group: PackageManagers, path: p, note, size: c.size, default_on: false });
             } else {
                 stack.push((c, p));
             }
@@ -143,6 +143,21 @@ pub fn find_junk(r: &ScanResult, home: &Path) -> Vec<JunkEntry> {
     out.retain(|e| e.size >= MIN_SIZE);
     out.sort_by_key(|a| std::cmp::Reverse(a.size));
     out
+}
+
+fn rule_path(raw: &str, home: &Path) -> PathBuf {
+    match raw.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
+/// Is `path` one of the reviewed junk locations (or a project's node_modules)?
+/// The removal layer asks this again for every junk target, whatever the UI sent.
+pub fn is_junk_location(path: &Path, home: &Path) -> bool {
+    RULES.iter().any(|&(_, raw, _, _)| rule_path(raw, home) == path)
+        || (REBUILDABLE_DIRS.iter().any(|(n, _)| path.file_name().is_some_and(|f| f == *n))
+            && in_project_area(path, home))
 }
 
 /// Where a node_modules folder is your own project's (safe to reinstall):
