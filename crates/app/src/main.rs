@@ -247,7 +247,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let toast_timer = toast_timer.clone();
         ui.on_sweep(move || {
             let ui = ui_weak.unwrap();
-            ui.set_toast("Sweeping arrives in step 3. Nothing was deleted.".into());
+            ui.set_toast("Deleting arrives in the next step. Nothing was deleted.".into());
             let ui_weak = ui.as_weak();
             toast_timer.start(TimerMode::SingleShot, Duration::from_millis(2800), move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -322,6 +322,27 @@ fn main() -> Result<(), slint::PlatformError> {
             let st = state.borrow();
             if let Some(&i) = st.lf_view.get(row as usize) {
                 reveal(&st.large[i].path);
+            }
+        });
+    }
+
+    // Sweep: tick groups/folders, reveal in Finder
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_sw_toggle(move |row| {
+            let ui = ui_weak.unwrap();
+            let mut st = state.borrow_mut();
+            st.toggle_sweep(row as usize);
+            show_sweep(&ui, &mut st);
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_sw_reveal(move |row| {
+            let st = state.borrow();
+            if let Some(state::SweepTarget::Entry(i)) = st.sw_rows.get(row as usize).copied() {
+                reveal(&st.junk[i].0.path);
             }
         });
     }
@@ -446,9 +467,11 @@ fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult, dups: &[DupGrou
     ui.set_status(status.into());
     set_map(ui, Some(&r));
     st.load_large(&r.items, dups);
+    st.load_junk(maxsweep_core::junk::find_junk(&r, &dirs_home()));
     st.load(r, LIST_LIMIT);
     show_viz(ui, st);
     show_large(ui, st);
+    show_sweep(ui, st);
     ui.set_sort_label(st.sort.label().into());
     ui.set_items(build_rows(st));
     update_selection(ui, st);
@@ -717,4 +740,83 @@ fn update_lf_selection(ui: &AppWindow, st: &AppState) {
     ui.set_lf_selected_text(format!("{} SELECTED FOR PURGE", format::size(sel).to_uppercase()).into());
     ui.set_lf_safe_text(format!("{} SAFE", format::size(safe).to_uppercase()).into());
     ui.set_lf_has_selection(sel > 0);
+}
+
+// ---------------------------------------------------------------- Sweep
+
+fn jrgb(g: maxsweep_core::junk::JunkGroup) -> Color {
+    let (r, gg, b) = g.rgb();
+    Color::from_rgb_u8(r, gg, b)
+}
+
+/// Fill the Sweep tab: groups with their folders, the summary console.
+fn show_sweep(ui: &AppWindow, st: &mut AppState) {
+    use maxsweep_core::junk::JunkGroup;
+    use state::SweepTarget;
+
+    let mut rows: Vec<SweepRow> = Vec::new();
+    let mut targets: Vec<SweepTarget> = Vec::new();
+    let mut pieces: Vec<BarPiece> = Vec::new();
+    let selected: u64 = st.junk.iter().filter(|e| e.1).map(|e| e.0.size).sum();
+    let found: u64 = st.junk.iter().map(|e| e.0.size).sum();
+
+    for g in JunkGroup::ALL {
+        let idx: Vec<usize> = (0..st.junk.len()).filter(|&i| st.junk[i].0.group == g).collect();
+        if idx.is_empty() {
+            continue;
+        }
+        let total: u64 = idx.iter().map(|&i| st.junk[i].0.size).sum();
+        let on: u64 = idx.iter().filter(|&&i| st.junk[i].1).map(|&i| st.junk[i].0.size).sum();
+        rows.push(SweepRow {
+            is_group: true,
+            label: g.label().into(),
+            note: SharedString::new(),
+            size: format::size(total).into(),
+            color: jrgb(g),
+            selected: idx.iter().all(|&i| st.junk[i].1),
+        });
+        targets.push(SweepTarget::Group(g));
+        for &i in &idx {
+            let (e, sel) = &st.junk[i];
+            rows.push(SweepRow {
+                is_group: false,
+                label: format::tilde(&e.path).into(),
+                note: e.note.into(),
+                size: format::size(e.size).into(),
+                color: jrgb(g),
+                selected: *sel,
+            });
+            targets.push(SweepTarget::Entry(i));
+        }
+        if on > 0 {
+            pieces.push(BarPiece {
+                fraction: on as f32 / selected.max(1) as f32,
+                color: jrgb(g),
+                label: format!("{}  {}", g.label(), format::size(on)).into(),
+            });
+        }
+    }
+    st.sw_rows = targets;
+
+    let free = disk::disk_space(std::path::Path::new("/")).map(|(_, a)| a).unwrap_or(0);
+    let n_sel = st.junk.iter().filter(|e| e.1).count();
+    ui.set_sw_headline(format::size(selected).into());
+    ui.set_sw_badge(format!("[ {} LOCATIONS STAGED ]", n_sel).into());
+    ui.set_sw_status(
+        format!(
+            "{} reclaimable across {} locations • Nothing is deleted until you confirm • {}",
+            format::size(found),
+            st.junk.len(),
+            volume_name()
+        )
+        .into(),
+    );
+    ui.set_sw_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_sw_pieces(ModelRc::new(VecModel::from(pieces)));
+    ui.set_sw_total(format::size(selected).into());
+    ui.set_sw_new_free(format::size(free + selected).into());
+    ui.set_sw_new_free_note(format!("Current {} + {}", format::size(free), format::size(selected)).into());
+    ui.set_sw_count_text(format!("{} OF {} LOCATIONS SELECTED", n_sel, st.junk.len()).into());
+    ui.set_sw_keep_text(format!("{} of caches & junk left untouched", format::size(found - selected)).into());
+    ui.set_sw_has_selection(selected > 0);
 }

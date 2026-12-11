@@ -3,8 +3,9 @@ import { MonoText, PurgeButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
 import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
 import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
+import { SweepPage, SweepRow, BarPiece } from "sweep_page.slint";
 
-export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow }
+export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow, SweepRow, BarPiece }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -102,6 +103,19 @@ export component AppWindow inherits Window {
     in property <string> lf-selected-text: "0 B SELECTED FOR PURGE";
     in property <string> lf-safe-text;
     in property <bool> lf-has-selection;
+    // Sweep tab
+    in property <string> sw-headline;
+    in property <string> sw-badge;
+    in property <string> sw-status;
+    in property <[SweepRow]> sw-rows;
+    in property <[BarPiece]> sw-pieces;
+    in property <string> sw-total;
+    in property <string> sw-new-free;
+    in property <string> sw-new-free-note;
+    in property <string> sw-count-text;
+    in property <string> sw-keep-text;
+    in-out property <int> sw-mode;
+    in property <bool> sw-has-selection;
     // Leave room for the real macOS traffic lights drawn over our title bar.
     in property <length> titlebar-inset: 84px;
 
@@ -117,6 +131,8 @@ export component AppWindow inherits Window {
     callback lf-pick(int);
     callback lf-toggle(int);
     callback lf-reveal(int);
+    callback sw-toggle(int);
+    callback sw-reveal(int);
 
     VerticalLayout {
         // Title bar + tabs
@@ -208,7 +224,26 @@ export component AppWindow inherits Window {
                 reveal-row(i) => { root.lf-reveal(i); }
                 go-scan => { root.active-tab = 0; }
             }
-            if root.active-tab == 3: ComingSoon { title: "DRIVE SCAN & PURGE // REVIEW & CONFIRM"; step: "step 3"; }
+            if root.active-tab == 3: SweepPage {
+                scanned: root.scanned;
+                headline: root.sw-headline;
+                badge: root.sw-badge;
+                status: root.sw-status;
+                rows: root.sw-rows;
+                pieces: root.sw-pieces;
+                total: root.sw-total;
+                new-free: root.sw-new-free;
+                new-free-note: root.sw-new-free-note;
+                count-text: root.sw-count-text;
+                keep-text: root.sw-keep-text;
+                mode: root.sw-mode;
+                has-selection: root.sw-has-selection;
+                toggle(i) => { root.sw-toggle(i); }
+                reveal(i) => { root.sw-reveal(i); }
+                set-mode(m) => { root.sw-mode = m; }
+                execute => { root.sweep(); }
+                go-scan => { root.active-tab = 0; }
+            }
             if root.active-tab == 4: ComingSoon { title: "APP UNINSTALLER // COMPLETE BINARY & LEFTOVER PURGE"; step: "step 3"; }
 
             // Floating purge bar

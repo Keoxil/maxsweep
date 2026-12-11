@@ -1,4 +1,5 @@
 use maxsweep_core::dupes::DupGroup;
+use maxsweep_core::junk::{JunkEntry, JunkGroup};
 use maxsweep_core::{Category, Item, Node, ScanResult};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -78,6 +79,16 @@ pub struct AppState {
     pub lf_filter: usize,
     /// Large Files: row on screen -> index in `large`.
     pub lf_view: Vec<usize>,
+    /// Sweep: reclaimable folders and whether each is ticked.
+    pub junk: Vec<(JunkEntry, bool)>,
+    /// Sweep: what each row on screen is.
+    pub sw_rows: Vec<SweepTarget>,
+}
+
+#[derive(Clone, Copy)]
+pub enum SweepTarget {
+    Group(JunkGroup),
+    Entry(usize),
 }
 
 impl AppState {
@@ -127,6 +138,32 @@ impl AppState {
         large.sort_by(|a, b| b.size.cmp(&a.size));
         self.large = large;
         self.lf_filter = 0;
+    }
+
+    /// Load Sweep entries. Everything is ticked except node_modules, which may
+    /// belong to projects you are working on right now.
+    pub fn load_junk(&mut self, junk: Vec<JunkEntry>) {
+        self.junk = junk
+            .into_iter()
+            .map(|e| {
+                let on = !e.path.ends_with("node_modules");
+                (e, on)
+            })
+            .collect();
+    }
+
+    /// Toggle a Sweep row: a group header ticks/unticks all its folders.
+    pub fn toggle_sweep(&mut self, row: usize) {
+        match self.sw_rows.get(row).copied() {
+            Some(SweepTarget::Entry(i)) => self.junk[i].1 = !self.junk[i].1,
+            Some(SweepTarget::Group(g)) => {
+                let all_on = self.junk.iter().filter(|e| e.0.group == g).all(|e| e.1);
+                for e in self.junk.iter_mut().filter(|e| e.0.group == g) {
+                    e.1 = !all_on;
+                }
+            }
+            None => {}
+        }
     }
 
     /// (selected bytes, unselected bytes) in the Large Files list (current filter).

@@ -1,0 +1,271 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MonoText, Badge, CheckBox, PurgeButton } from "components.slint";
+
+// The category list is one flat list: a group header followed by its folders.
+export struct SweepRow {
+    is-group: bool,
+    label: string, // group name, or folder path
+    note: string,  // what the folder is
+    size: string,
+    color: color,
+    selected: bool,
+}
+
+// One coloured piece of the summary bar.
+export struct BarPiece {
+    fraction: float,
+    color: color,
+    label: string,
+}
+
+component GroupLine inherits Rectangle {
+    in property <SweepRow> data;
+    callback toggled();
+    height: 58px;
+    background: #121217;
+    border-radius: 6px;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 20px;
+        spacing: 14px;
+        CheckBox { y: (parent.height - self.height) / 2; checked: data.selected; toggled => { root.toggled(); } }
+        Rectangle { width: 14px; height: 14px; y: (parent.height - self.height) / 2; border-radius: 3px; background: data.color; }
+        Text { text: data.label; color: Theme.text; font-size: 19px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Text { text: data.size; color: Theme.text; font-size: 19px; font-weight: 700; vertical-alignment: center; }
+    }
+}
+
+component FolderLine inherits Rectangle {
+    in property <SweepRow> data;
+    callback toggled();
+    callback reveal();
+    height: 46px;
+    HorizontalLayout {
+        padding-left: 30px;
+        padding-right: 20px;
+        spacing: 12px;
+        CheckBox { y: (parent.height - self.height) / 2; checked: data.selected; toggled => { root.toggled(); } }
+        Text {
+            text: data.label;
+            color: data.selected ? Theme.text : Theme.muted;
+            font-size: 15px;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 3;
+            TouchArea { mouse-cursor: pointer; double-clicked => { root.reveal(); } }
+        }
+        Text { text: "(" + data.note + ")"; color: Theme.muted; font-size: 15px; vertical-alignment: center; overflow: elide; min-width: 0px; preferred-width: 0px; horizontal-stretch: 2; }
+        Text { text: data.size; color: Theme.text-dim; font-size: 15px; vertical-alignment: center; horizontal-alignment: right; width: 90px; }
+    }
+    Rectangle { y: 0; height: 1px; background: Theme.border; }
+}
+
+component SummaryPanel inherits Rectangle {
+    in property <[BarPiece]> pieces;
+    in property <string> total;
+    in property <string> new-free;
+    in property <string> new-free-note;
+    in property <string> count-text;
+    in property <string> keep-text;
+    in property <int> mode; // 0 = move to Trash, 1 = delete for good
+    in property <bool> enabled;
+    callback set-mode(int);
+    callback execute();
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.panel;
+
+    VerticalLayout {
+        Rectangle {
+            height: 46px;
+            border-width: 0px;
+            MonoText { x: 18px; text: "PURGE SUMMARY & SAFETY CONSOLE"; font-size: 15px; }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            // Stacked bar: one piece per selected group
+            Rectangle {
+                height: 22px;
+                border-radius: 4px;
+                background: Theme.track;
+                clip: true;
+                HorizontalLayout {
+                    spacing: 2px;
+                    for p in root.pieces: Rectangle { horizontal-stretch: p.fraction * 1000; background: p.color; }
+                    if root.pieces.length == 0: Rectangle {}
+                }
+            }
+            // Legend in two columns
+            GridLayout {
+                spacing-horizontal: 18px;
+                spacing-vertical: 6px;
+                for p[i] in root.pieces: HorizontalLayout {
+                    row: i / 2;
+                    col: mod(i, 2);
+                    spacing: 8px;
+                    Rectangle { width: 12px; height: 12px; y: (parent.height - self.height) / 2; border-radius: 2px; background: p.color; }
+                    Text { text: p.label; color: Theme.text-dim; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                spacing: 24px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: root.total; color: Theme.text; font-size: 34px; font-weight: 800; }
+                    MonoText { text: "TOTAL TO FREE"; color: Theme.text-dim; font-weight: 700; }
+                }
+                Rectangle { width: 1px; background: Theme.border; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: root.new-free; color: Theme.text-dim; font-size: 34px; font-weight: 800; }
+                    MonoText { text: "NEW FREE SPACE"; color: Theme.text-dim; font-weight: 700; }
+                    Text { text: root.new-free-note; color: Theme.muted; font-size: 14px; }
+                }
+            }
+            Rectangle {
+                height: 64px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                background: #111116;
+                VerticalLayout {
+                    padding-left: 16px;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: root.count-text; color: Theme.text; font-family: Theme.mono; font-size: 14px; font-weight: 700; }
+                    Text { text: "Safe to keep: " + root.keep-text; color: Theme.text-dim; font-size: 14px; }
+                }
+            }
+            // Trash or permanent
+            Rectangle {
+                height: 46px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 4px;
+                    for label[i] in ["MOVE TO TRASH", "DELETE FOR GOOD"]: Rectangle {
+                        border-radius: 4px;
+                        background: root.mode == i ? #23232b : transparent;
+                        Text { text: label; color: root.mode == i ? Theme.text : Theme.muted; font-family: Theme.mono; font-size: 14px; font-weight: 700; letter-spacing: 1px; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.set-mode(i); } }
+                    }
+                }
+            }
+            if root.mode == 1: Text {
+                text: "⚠ NOTICE: Deleting for good cannot be undone. You will be asked to confirm.";
+                color: Theme.danger;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: center;
+                PurgeButton {
+                    text: "[ EXECUTE PURGE // " + root.total + " ]";
+                    enabled: root.enabled;
+                    clicked => { root.execute(); }
+                }
+            }
+        }
+    }
+}
+
+export component SweepPage inherits Rectangle {
+    in property <bool> scanned;
+    in property <string> headline;
+    in property <string> badge;
+    in property <string> status;
+    in property <[SweepRow]> rows;
+    in property <[BarPiece]> pieces;
+    in property <string> total;
+    in property <string> new-free;
+    in property <string> new-free-note;
+    in property <string> count-text;
+    in property <string> keep-text;
+    in property <int> mode;
+    in property <bool> has-selection;
+    callback toggle(int);
+    callback reveal(int);
+    callback set-mode(int);
+    callback execute();
+    callback go-scan();
+
+    if !root.scanned: VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        MonoText { text: "DRIVE SCAN & PURGE // REVIEW & CONFIRM"; font-size: 16px; horizontal-alignment: center; }
+        Text { text: "Scan your whole drive to find caches and junk"; color: Theme.text; font-size: 34px; font-weight: 700; horizontal-alignment: center; }
+    }
+
+    if root.scanned: VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 34px;
+        padding-bottom: 30px;
+        spacing: 0px;
+
+        MonoText { text: "DRIVE SCAN & PURGE // REVIEW & CONFIRM"; font-size: 16px; }
+        HorizontalLayout {
+            padding-top: 6px;
+            spacing: 18px;
+            alignment: start;
+            Text { text: root.headline; color: Theme.text; font-size: 60px; font-weight: 800; vertical-alignment: center; }
+            Text { text: "READY TO PURGE"; color: Theme.text; font-family: Theme.mono; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+            Badge { y: (parent.height - self.height) / 2; text: root.badge; }
+        }
+        Text { text: root.status; color: Theme.text-dim; font-size: 17px; overflow: elide; }
+        Rectangle { height: 14px; }
+        Rectangle { height: 1px; background: Theme.border; }
+        Rectangle { height: 16px; }
+
+        HorizontalLayout {
+            spacing: 26px;
+            vertical-stretch: 1;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.panel;
+                VerticalLayout {
+                    Rectangle {
+                        height: 46px;
+                        MonoText { x: 18px; text: "SELECTIVE PURGE CATEGORIES // REVIEW & TOGGLE"; font-size: 15px; }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                    ListView {
+                        for r[i] in root.rows: VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: r.is-group && i > 0 ? 14px : r.is-group ? 12px : 0px;
+                            if r.is-group: GroupLine { data: r; toggled => { root.toggle(i); } }
+                            if !r.is-group: FolderLine { data: r; toggled => { root.toggle(i); } reveal => { root.reveal(i); } }
+                        }
+                    }
+                }
+            }
+            SummaryPanel {
+                width: 520px;
+                pieces: root.pieces;
+                total: root.total;
+                new-free: root.new-free;
+                new-free-note: root.new-free-note;
+                count-text: root.count-text;
+                keep-text: root.keep-text;
+                mode: root.mode;
+                enabled: root.has-selection;
+                set-mode(m) => { root.set-mode(m); }
+                execute => { root.execute(); }
+            }
+        }
+    }
+}
