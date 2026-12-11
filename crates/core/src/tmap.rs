@@ -1,6 +1,7 @@
-//! WizTree-style nested treemap: every file is its own rectangle inside its
-//! folder. `layout` turns a scan tree into rectangles (down to pixel size),
-//! `render` paints them into an RGBA buffer, `hit` finds what is under a point.
+//! The Visualizer map, in the style of the MaxSweep mockup: one panel per main
+//! folder, big single-colour tiles inside, and in each big tile its own largest
+//! items as smaller tiles plus a tidy grid of mini squares for the rest.
+//! `layout` makes the rectangles, `render` paints them, `hit` finds what is under a point.
 //! Pure maths and pixels: nothing here touches the disk.
 
 use crate::category::PALETTE;
@@ -12,16 +13,12 @@ use crate::treemap::squarify;
 pub enum Kind {
     /// A top-level folder of the view: drawn with a header strip.
     Group,
-    /// A folder: a neutral container (with a name strip when there is room).
-    Dir,
-    /// A folder too small to show its insides: one tile in its main colour.
+    /// A folder tile, filled with the colour of what it mostly holds.
     Folder(u8),
-    /// A file, with its palette colour.
+    /// A file tile, with its palette colour.
     File(u8),
-    /// Many entries too small to draw, packed into one block of mini squares.
+    /// Several small entries shown as a grid of mini squares.
     Rest(u8),
-    /// Free space on the drive (only at the top level).
-    Free,
     /// A folder that fills almost all of its card ("Users / alex"): not drawn,
     /// its contents are shown straight inside the card.
     Pass,
@@ -57,41 +54,40 @@ pub struct Item {
 /// Sizes that control the look, in device pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
-    /// Height of a top-level card's header.
+    /// Height of a panel's header line.
     pub header: f32,
-    /// Height of a folder's name strip (only when the folder is big enough).
-    pub strip: f32,
-    /// Space between top-level cards.
-    pub card_gap: f32,
-    /// Padding inside a folder, around its contents.
-    pub pad: f32,
-    /// Space between file tiles.
-    pub gap: f32,
-    pub card_radius: f32,
+    /// Room for a tile's name and size before its sub-tiles start.
+    pub label: f32,
+    pub panel_gap: f32,
+    pub tile_gap: f32,
+    pub panel_radius: f32,
     pub radius: f32,
-    /// Entries smaller than this (side, px) become texture inside their folder.
+    /// Smallest side a tile or sub-tile may have; smaller ones join the mini grid.
     pub min_side: f32,
+    /// Side of one mini square in the grids.
+    pub cell: f32,
 }
 
 impl Style {
     /// The MaxSweep look at a given screen scale.
     pub fn at(scale: f32) -> Self {
         Style {
-            header: 26.0 * scale,
-            strip: 17.0 * scale,
-            card_gap: 8.0 * scale,
-            pad: 2.0 * scale,
-            gap: 1.0 * scale,
-            card_radius: 8.0 * scale,
-            radius: 3.0 * scale,
-            min_side: 1.5 * scale,
+            header: 30.0 * scale,
+            label: 48.0 * scale,
+            panel_gap: 8.0 * scale,
+            tile_gap: 4.0 * scale,
+            panel_radius: 8.0 * scale,
+            radius: 5.0 * scale,
+            min_side: 44.0 * scale,
+            cell: 13.0 * scale,
         }
     }
-    /// Does a folder of this size get a name strip?
-    pub fn has_strip(&self, w: f32, h: f32) -> bool {
-        w >= self.strip * 4.0 && h >= self.strip * 2.2
-    }
 }
+
+/// Most panels on screen, and most tiles in one panel; the rest are grouped.
+const MAX_PANELS: usize = 7;
+const MAX_TILES: usize = 14;
+const MAX_SUBS: usize = 5;
 
 /// An entry waiting to be placed: size, where it comes from, is it free space.
 type Entry = (u64, Ref, bool);
@@ -132,120 +128,139 @@ pub fn dominant_color(node: &Node) -> u8 {
     8
 }
 
-/// Lay out `view` in a `w` x `h` pixel box. `free` adds a Free Space column.
-pub fn layout(view: &Node, free: Option<u64>, w: f32, h: f32, st: Style) -> Vec<Item> {
+/// Lay out `view` (the folder on screen) in a `w` x `h` pixel box.
+pub fn layout(view: &Node, w: f32, h: f32, st: Style) -> Vec<Item> {
     let mut items = Vec::new();
-    let entries = entries_of(view);
-    let mut used_w = w;
-    if let Some(f) = free.filter(|f| *f > 0) {
-        // A slim column on the right, like the mockup: never more than 14% of the width.
-        let share = f as f64 / (f + view.size).max(1) as f64;
-        let fw = (w as f64 * share).min(w as f64 * 0.14).max(w as f64 * 0.06) as f32;
-        used_w = w - fw;
-        let g = st.card_gap / 2.0;
-        items.push(Item {
-            x: used_w + g, y: g, w: fw - 2.0 * g, h: h - 2.0 * g, kind: Kind::Free, depth: 1,
-            parent: u32::MAX, r: Ref::None, end: 0, size: f, n: 0,
-        });
-        items[0].end = 1;
-    }
-    place(view, entries, (0.0, 0.0, used_w, h), 1, u32::MAX, &mut items, st);
-    // Keep the Free column last so it draws on top of nothing and hit-tests last.
-    if free.is_some() && !items.is_empty() {
-        let f = items.remove(0);
-        for it in items.iter_mut() {
-            if it.parent != u32::MAX {
-                it.parent -= 1;
-            }
-            it.end -= 1;
+    let entries = capped(entries_of(view), MAX_PANELS);
+    let sizes: Vec<u64> = entries.iter().map(|e| e.0).collect();
+    let g = st.panel_gap / 2.0;
+    for (e, rc) in entries.iter().zip(squarify(&sizes, w as f64, h as f64)) {
+        let (x, y, pw, ph) = (rc.x as f32 + g, rc.y as f32 + g, rc.w as f32 - 2.0 * g, rc.h as f32 - 2.0 * g);
+        if pw < 2.0 || ph < 2.0 {
+            continue;
         }
-        let n = items.len() as u32;
-        items.push(Item { end: n + 1, ..f });
+        let idx = items.len();
+        let base = Item { x, y, w: pw, h: ph, kind: Kind::Group, depth: 1, parent: u32::MAX, r: e.1, end: 0, size: e.0, n: 0 };
+        match e.1 {
+            Ref::Child(i) => {
+                items.push(base.clone());
+                // "Users / alex": walk through folders that fill almost the whole panel.
+                let (mut shown, mut holder) = (&view.children[i as usize], idx as u32);
+                let mut passes = Vec::new();
+                while passes.len() < 3 {
+                    match shown.children.first() {
+                        Some(d) if d.size as f64 >= shown.size as f64 * 0.8 && !d.children.is_empty() => {
+                            let pi = items.len();
+                            items.push(Item { kind: Kind::Pass, parent: holder, r: Ref::Child(0), ..base.clone() });
+                            passes.push(pi);
+                            holder = pi as u32;
+                            shown = d;
+                        }
+                        _ => break,
+                    }
+                }
+                let pad = st.tile_gap * 2.0;
+                let inner = (x + pad, y + st.header, pw - 2.0 * pad, ph - st.header - pad);
+                if inner.2 > 8.0 && inner.3 > 8.0 {
+                    tiles(shown, inner, holder, &mut items, st);
+                }
+                for pi in passes {
+                    items[pi].end = items.len() as u32;
+                }
+                items[idx].end = items.len() as u32;
+            }
+            // a big file straight at this level is a panel-sized tile of its own
+            Ref::Leaf(i) => items.push(Item { kind: Kind::File(view.leaves[i as usize].color), end: idx as u32 + 1, ..base }),
+            Ref::None => {
+                let n = (view.children.len() + view.leaves.len()).saturating_sub(MAX_PANELS - 1) as u32;
+                items.push(Item { kind: Kind::Rest(9), end: idx as u32 + 1, n, ..base });
+            }
+        }
     }
     items
 }
 
-fn place(node: &Node, mut entries: Vec<Entry>, r: (f32, f32, f32, f32), depth: u16, parent: u32, items: &mut Vec<Item>, st: Style) {
-    let (x, y, w, h) = r;
-    if entries.is_empty() || w < 1.0 || h < 1.0 {
-        return;
+/// Keep the `max` biggest entries; the rest become one grouped entry.
+fn capped(mut entries: Vec<Entry>, max: usize) -> Vec<Entry> {
+    if entries.len() > max {
+        let rest: u64 = entries[max - 1..].iter().map(|e| e.0).sum();
+        entries.truncate(max - 1);
+        entries.push((rest, Ref::None, false));
     }
-    // Entries smaller than a pixel or two become one textured block in their folder.
+    entries
+}
+
+/// The big tiles inside a panel.
+fn tiles(node: &Node, r: (f32, f32, f32, f32), parent: u32, items: &mut Vec<Item>, st: Style) {
+    let mut entries = capped(entries_of(node), MAX_TILES);
+    // tiles that would be too small go into the grouped entry
     let total: u64 = entries.iter().map(|e| e.0).sum();
-    let scale = (w * h) as f64 / total.max(1) as f64;
+    let scale = (r.2 * r.3) as f64 / total.max(1) as f64;
     let min_area = (st.min_side * st.min_side) as f64;
-    let mut rest = (0u64, 0u32, 9u8);
-    if let Some(cut) = entries.iter().position(|e| (e.0 as f64 * scale) < min_area) {
-        rest.2 = match entries[cut].1 {
-            Ref::Leaf(i) => node.leaves[i as usize].color,
-            Ref::Child(i) => dominant_color(&node.children[i as usize]),
-            Ref::None => 9,
-        };
-        rest.0 = entries[cut..].iter().map(|e| e.0).sum();
-        rest.1 = (entries.len() - cut) as u32;
+    if let Some(cut) = entries.iter().position(|e| e.1 != Ref::None && (e.0 as f64 * scale) < min_area) {
+        let rest: u64 = entries[cut..].iter().map(|e| e.0).sum();
         entries.truncate(cut);
-        entries.push((rest.0, Ref::None, false));
+        entries.push((rest, Ref::None, false));
     }
-    // Biggest first: squarify fills from the top-left, so every level reads
-    // largest (top-left) to smallest (bottom-right).
+    let hidden = (node.children.len() + node.leaves.len()).saturating_sub(entries.len() - 1) as u32;
     let sizes: Vec<u64> = entries.iter().map(|e| e.0).collect();
-    let rects = squarify(&sizes, w as f64, h as f64);
-    for (e, rc) in entries.iter().zip(rects) {
-        let (rx, ry, rw, rh) = (x + rc.x as f32, y + rc.y as f32, rc.w as f32, rc.h as f32);
-        if rw < 0.5 || rh < 0.5 {
+    let g = st.tile_gap / 2.0;
+    for (e, rc) in entries.iter().zip(squarify(&sizes, r.2 as f64, r.3 as f64)) {
+        let (x, y, w, h) = (r.0 + rc.x as f32 + g, r.1 + rc.y as f32 + g, rc.w as f32 - 2.0 * g, rc.h as f32 - 2.0 * g);
+        if w < 2.0 || h < 2.0 {
             continue;
         }
-        let g = if depth == 1 { st.card_gap / 2.0 } else if rw > 3.0 * st.gap && rh > 3.0 * st.gap { st.gap / 2.0 } else { 0.0 };
-        let (tx, ty, tw, th) = (rx + g, ry + g, (rw - 2.0 * g).max(0.5), (rh - 2.0 * g).max(0.5));
-        let base = Item { x: tx, y: ty, w: tw, h: th, kind: Kind::Rest(rest.2), depth, parent, r: e.1, end: 0, size: e.0, n: 0 };
+        let idx = items.len();
+        let base = Item { x, y, w, h, kind: Kind::Rest(9), depth: 2, parent, r: e.1, end: idx as u32 + 1, size: e.0, n: 0 };
         match e.1 {
             Ref::Child(i) => {
                 let child = &node.children[i as usize];
-                let idx = items.len();
-                let card = depth == 1 && th > st.header * 2.0 && tw > st.header * 2.0;
-                let roomy = tw > st.pad * 4.0 && th > st.pad * 4.0;
-                let kind = if card { Kind::Group } else if roomy { Kind::Dir } else { Kind::Folder(dominant_color(child)) };
-                items.push(Item { kind, ..base });
-                if card || roomy {
-                    let top = if card { st.header } else if st.has_strip(tw, th) { st.strip } else { st.pad };
-                    let inset = if card { st.pad * 2.0 } else { st.pad };
-                    let inner = (tx + inset, ty + top, tw - 2.0 * inset, th - top - inset);
-                    // A card skips straight through folders that fill it (Users -> alex).
-                    let (mut shown, mut holder) = (child, idx as u32);
-                    let mut passes = Vec::new();
-                    if card {
-                        while passes.len() < 3 {
-                            match shown.children.first() {
-                                Some(d) if d.size as f64 >= shown.size as f64 * 0.8 && !d.children.is_empty() => {
-                                    let pi = items.len();
-                                    items.push(Item { kind: Kind::Pass, parent: holder, r: Ref::Child(0), end: 0, ..base });
-                                    passes.push(pi);
-                                    holder = pi as u32;
-                                    shown = d;
-                                }
-                                _ => break,
-                            }
-                        }
-                    }
-                    if inner.2 >= 1.0 && inner.3 >= 1.0 {
-                        place(shown, entries_of(shown), inner, depth + 1, holder, items, st);
-                    }
-                    for pi in passes {
-                        items[pi].end = items.len() as u32;
-                    }
+                let color = dominant_color(child);
+                items.push(Item { kind: Kind::Folder(color), ..base });
+                // room for sub-tiles below the name?
+                let inner = (x + st.tile_gap * 2.0, y + st.label, w - st.tile_gap * 4.0, h - st.label - st.tile_gap * 2.0);
+                if inner.2 >= st.cell * 3.0 && inner.3 >= st.cell * 2.0 {
+                    subs(child, inner, idx as u32, color, items, st);
                 }
                 items[idx].end = items.len() as u32;
             }
-            Ref::Leaf(i) => {
-                let color = node.leaves[i as usize].color;
-                let end = items.len() as u32 + 1;
-                items.push(Item { kind: Kind::File(color), end, ..base });
-            }
-            Ref::None => {
-                let end = items.len() as u32 + 1;
-                items.push(Item { kind: Kind::Rest(rest.2), end, n: rest.1, ..base });
-            }
+            Ref::Leaf(i) => items.push(Item { kind: Kind::File(node.leaves[i as usize].color), ..base }),
+            Ref::None => items.push(Item { kind: Kind::Rest(dominant_color(node)), n: hidden, ..base }),
         }
+    }
+}
+
+/// Inside a big tile: its largest items as smaller tiles, the rest as a mini grid.
+/// Everything takes the tile's own colour so the tile reads as one thing.
+fn subs(node: &Node, r: (f32, f32, f32, f32), parent: u32, color: u8, items: &mut Vec<Item>, st: Style) {
+    let entries = entries_of(node);
+    if entries.is_empty() {
+        return;
+    }
+    let total: u64 = entries.iter().map(|e| e.0).sum();
+    let scale = (r.2 * r.3) as f64 / total.max(1) as f64;
+    let min_area = (st.min_side * st.min_side) as f64 * 0.8;
+    let keep = entries.iter().take(MAX_SUBS).take_while(|e| (e.0 as f64 * scale) >= min_area).count();
+    let mut list: Vec<Entry> = entries[..keep].to_vec();
+    let rest: u64 = entries[keep..].iter().map(|e| e.0).sum();
+    if rest > 0 {
+        list.push((rest, Ref::None, false));
+    }
+    let sizes: Vec<u64> = list.iter().map(|e| e.0).collect();
+    let g = st.tile_gap / 2.0;
+    for (e, rc) in list.iter().zip(squarify(&sizes, r.2 as f64, r.3 as f64)) {
+        let (x, y, w, h) = (r.0 + rc.x as f32 + g, r.1 + rc.y as f32 + g, rc.w as f32 - 2.0 * g, rc.h as f32 - 2.0 * g);
+        if w < 2.0 || h < 2.0 {
+            continue;
+        }
+        let end = items.len() as u32 + 1;
+        let n = (entries.len() - keep) as u32;
+        let kind = match e.1 {
+            Ref::Child(_) => Kind::Folder(color),
+            Ref::Leaf(_) => Kind::File(color),
+            Ref::None => Kind::Rest(color),
+        };
+        items.push(Item { x, y, w, h, kind, depth: 3, parent, r: e.1, end, size: e.0, n: if e.1 == Ref::None { n } else { 0 } });
     }
 }
 
@@ -281,49 +296,57 @@ pub fn chain(items: &[Item], mut item: usize) -> Vec<Ref> {
     refs
 }
 
-/// Paint `items` into a `w` x `h` RGBA buffer (opaque).
+/// Paint the map into a `w` x `h` RGBA buffer (opaque).
 pub fn render(items: &[Item], w: usize, h: usize, st: Style) -> Vec<u8> {
     let mut px = vec![0u8; w * h * 4];
     rrect(&mut px, w, h, (0.0, 0.0, w as f32, h as f32), 0.0, |_, _| [10, 10, 13]);
-    for (i, it) in items.iter().enumerate() {
+    for it in items {
         let r = (it.x, it.y, it.w, it.h);
+        // sub-tiles are a deeper shade of their tile: reads as one thing, white text stays clear
+        let tone = if it.depth >= 3 { 0.82 } else { 1.0 };
         match it.kind {
             Kind::Group => {
-                rrect(&mut px, w, h, r, st.card_radius, |_, _| [21, 22, 27]);
-                ring(&mut px, w, h, r, st.card_radius, [42, 43, 51]);
-            }
-            Kind::Dir => {
-                // neutral container; nesting alternates two dark tones so levels separate
-                let fill = if it.depth % 2 == 0 { [17, 18, 23] } else { [24, 25, 31] };
-                let rad = st.radius.min(it.w / 4.0).min(it.h / 4.0);
-                rrect(&mut px, w, h, r, rad, |_, _| fill);
-                if st.has_strip(it.w, it.h) {
-                    rrect(&mut px, w, h, (it.x, it.y, it.w, st.strip), rad, |_, _| [34, 35, 44]);
-                }
-                ring(&mut px, w, h, r, rad, [44, 45, 55]);
-            }
-            Kind::File(c) | Kind::Folder(c) => {
-                // tiny lightness change per tile so neighbours of one type stay distinct
-                let jitter = 0.94 + 0.12 * ((i as u32).wrapping_mul(2654435761) >> 28) as f32 / 15.0;
-                let k = if matches!(it.kind, Kind::Folder(_)) { 0.7 } else { jitter };
-                tile(&mut px, w, h, r, st.radius, shade(PALETTE[c as usize], k));
-            }
-            Kind::Rest(c) => {
-                // too small to draw one by one: a fine texture of their colour
-                let base = PALETTE[c as usize];
-                rrect(&mut px, w, h, r, 1.0, |u, v| {
-                    let t = (((u * 97.0).sin() * (v * 89.0).cos()) * 0.5 + 0.5) * 0.25;
-                    shade(base, 0.55 + t)
-                });
+                rrect(&mut px, w, h, r, st.panel_radius, |_, _| [18, 19, 24]);
+                ring(&mut px, w, h, r, st.panel_radius, [36, 37, 44]);
             }
             Kind::Pass => {}
-            Kind::Free => {
-                rrect(&mut px, w, h, r, st.card_radius, |_, _| [15, 15, 19]);
-                ring(&mut px, w, h, r, st.card_radius, [38, 38, 47]);
+            Kind::Folder(c) | Kind::File(c) => tile(&mut px, w, h, r, st.radius, shade(PALETTE[c as usize], tone)),
+            Kind::Rest(c) => {
+                let base = PALETTE[c as usize];
+                if it.depth <= 2 {
+                    // a tile of its own: dark tint of the colour behind the grid
+                    rrect(&mut px, w, h, r, st.radius, |_, _| shade(base, 0.32));
+                }
+                minigrid(&mut px, w, h, r, st, shade(base, tone * 0.92));
             }
         }
     }
     px
+}
+
+/// A tidy grid of mini rounded squares; every few squares carry a faint "+".
+fn minigrid(px: &mut [u8], w: usize, h: usize, r: (f32, f32, f32, f32), st: Style, c: [u8; 3]) {
+    let cell = st.cell.min(r.2).min(r.3).max(3.0);
+    let gap = (cell * 0.3).max(1.5);
+    let cols = ((r.2 + gap) / (cell + gap)).floor().max(1.0) as usize;
+    let rows = ((r.3 + gap) / (cell + gap)).floor().max(1.0) as usize;
+    let ox = r.0 + (r.2 - (cols as f32 * (cell + gap) - gap)) / 2.0;
+    let oy = r.1 + (r.3 - (rows as f32 * (cell + gap) - gap)) / 2.0;
+    let base = (c[0], c[1], c[2]);
+    let plus = shade(base, 1.45);
+    for row in 0..rows {
+        for col in 0..cols {
+            let sq = (ox + col as f32 * (cell + gap), oy + row as f32 * (cell + gap), cell, cell);
+            rrect(px, w, h, sq, cell * 0.22, |_, v| shade(base, 1.06 - 0.2 * v));
+            if (row * 7 + col * 3) % 5 == 0 && cell >= 9.0 {
+                // faint "+" in the middle of the square
+                let (cx, cy, arm) = (sq.0 + cell / 2.0, sq.1 + cell / 2.0, cell * 0.22);
+                let t = (cell * 0.08).max(1.0);
+                rrect(px, w, h, (cx - arm, cy - t / 2.0, arm * 2.0, t), 0.0, |_, _| plus);
+                rrect(px, w, h, (cx - t / 2.0, cy - arm, t, arm * 2.0), 0.0, |_, _| plus);
+            }
+        }
+    }
 }
 
 fn shade(c: (u8, u8, u8), k: f32) -> [u8; 3] {
@@ -411,35 +434,34 @@ mod tests {
     }
 
     #[test]
-    fn every_file_gets_a_rect_inside_its_folder() {
-        let mut movies = Node { name: "Movies".into(), ..Default::default() };
-        movies.leaves = vec![file("a.mov", 600), file("b.mov", 300)];
-        movies.size = 900;
-        let mut root = Node { name: "/".into(), ..Default::default() };
-        root.leaves = vec![file("c.mov", 100)];
-        root.children = vec![movies];
-        root.size = 1000;
+    fn panels_tiles_and_hits() {
+        let mut games = Node { name: "Games".into(), ..Default::default() };
+        games.leaves = (0..30).map(|i| file(&format!("f{i}.bin"), 1000 - i * 10)).collect();
+        games.size = games.leaves.iter().map(|l| l.size).sum();
+        let mut user = Node { name: "alex".into(), size: games.size, ..Default::default() };
+        user.children = vec![games];
+        let mut users = Node { name: "Users".into(), size: user.size, ..Default::default() };
+        users.children = vec![user];
+        let mut root = Node { name: "/".into(), size: users.size + 500, ..Default::default() };
+        root.children = vec![users];
+        root.leaves = vec![file("big.mov", 500)];
 
-        let st = Style { min_side: 1.0, ..Style::at(1.0) };
-        let items = layout(&root, Some(500), 600.0, 400.0, st);
-        let files: Vec<&Item> = items.iter().filter(|i| matches!(i.kind, Kind::File(_))).collect();
-        assert_eq!(items.last().unwrap().kind, Kind::Free, "free space is the last column");
-        assert_eq!(files.len(), 3, "all three files are drawn");
-        assert!(items.iter().any(|i| i.kind == Kind::Free));
-
-        let group = items.iter().position(|i| i.kind == Kind::Group).unwrap();
-        let g = &items[group];
-        for it in &items[group + 1..g.end as usize] {
-            assert!(it.x >= g.x && it.y >= g.y + st.header - 0.01);
-            assert!(it.x + it.w <= g.x + g.w + 0.01 && it.y + it.h <= g.y + g.h + 0.01);
+        let st = Style::at(1.0);
+        let items = layout(&root, 1200.0, 500.0, st);
+        assert_eq!(items[0].kind, Kind::Group, "Users is a panel");
+        assert!(items.iter().any(|i| i.kind == Kind::Pass), "Users / alex collapses");
+        let games_tile = items.iter().position(|i| matches!(i.kind, Kind::Folder(_)) && i.depth == 2).unwrap();
+        // every child of a tile stays inside it
+        let t = &items[games_tile];
+        for it in &items[games_tile + 1..t.end as usize] {
+            assert!(it.x >= t.x - 0.01 && it.y >= t.y - 0.01 && it.x + it.w <= t.x + t.w + 0.01 && it.y + it.h <= t.y + t.h + 0.01);
         }
-        // Clicking in the middle of a file returns that file, with its chain.
-        let a = items.iter().position(|i| i.r == Ref::Leaf(0) && i.parent == group as u32).unwrap();
-        let (cx, cy) = (items[a].x + items[a].w / 2.0, items[a].y + items[a].h / 2.0);
-        assert_eq!(hit(&items, cx, cy), Some(a));
-        assert_eq!(chain(&items, a), vec![Ref::Child(0), Ref::Leaf(0)]);
-
-        let px = render(&items, 600, 400, st);
-        assert_eq!(px.len(), 600 * 400 * 4);
+        // the small files end up in a mini grid
+        assert!(items.iter().any(|i| matches!(i.kind, Kind::Rest(_)) && i.n > 0));
+        // clicking the centre of the Games tile's name area returns the Games folder
+        let (cx, cy) = (t.x + 10.0, t.y + 10.0);
+        let hit_i = hit(&items, cx, cy).unwrap();
+        assert_eq!(chain(&items, hit_i), vec![Ref::Child(0), Ref::Child(0), Ref::Child(0)]);
+        assert_eq!(render(&items, 1200, 500, st).len(), 1200 * 500 * 4);
     }
 }

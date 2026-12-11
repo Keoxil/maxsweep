@@ -111,11 +111,10 @@ pub fn redraw(ui: &AppWindow, st: &mut AppState) {
     }
     let scale = ui.window().scale_factor().max(1.0);
     let Some(view) = node_at(&r.root, &v.view) else { return };
-    // Only what was scanned: free space lives in the header meter and the Scan map.
-    let free = None;
     let (pw, ph) = ((w * scale).round(), (h * scale).round());
     let st_px = Style::at(scale);
-    let items = tmap::layout(view, free, pw, ph, st_px);
+    // Only what was scanned: free space lives in the header meter and the Scan map.
+    let items = tmap::layout(view, pw, ph, st_px);
     let px = tmap::render(&items, pw as usize, ph as usize, st_px);
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, pw as u32, ph as u32);
     ui.set_vz_map(slint::Image::from_rgba8(buf));
@@ -168,49 +167,31 @@ fn card_title(view: &Node, items: &[tmap::Item], i: usize) -> String {
     parts.join(" / ")
 }
 
-/// Text labels: card headers, folder name strips, and files with room for text.
-/// kind 1 = card header, 2 = folder strip, 0 = file tile.
+/// Panel headers ("Users / alex", ~36.7%) and names on tiles that have room.
 fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec<TmLabel> {
     let st = Style::at(scale);
     let mut out = Vec::new();
-    let mut strips: Vec<(f32, usize)> = Vec::new();
-    let mut files: Vec<(f32, usize)> = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let (w, h) = (it.w / scale, it.h / scale);
+        let (x, y) = (it.x / scale, it.y / scale);
         match it.kind {
-            Kind::Group => {
+            Kind::Group if w >= 50.0 => {
                 let pct = it.size as f64 * 100.0 / total as f64;
                 out.push(TmLabel {
-                    x: it.x / scale, y: it.y / scale, w, h: st.header / scale,
+                    x, y, w, h: st.header / scale,
                     title: card_title(view, items, i).into(),
-                    sub: format!("{} • ~{pct:.1}%", format::size(it.size)).into(),
+                    sub: format!("~{pct:.1}%").into(),
                     kind: 1,
                 });
             }
-            Kind::Dir if st.has_strip(it.w, it.h) && w >= 70.0 => strips.push((w * h, i)),
-            Kind::File(_) | Kind::Folder(_) if w >= 86.0 && h >= 40.0 => files.push((w * h, i)),
+            Kind::Folder(_) | Kind::File(_) if w >= 74.0 && h >= 40.0 => out.push(TmLabel {
+                x, y, w, h,
+                title: item_name(view, items, i).unwrap_or("").into(),
+                sub: format::size(it.size).into(),
+                kind: if it.depth >= 3 { 2 } else { 0 },
+            }),
             _ => {}
         }
-    }
-    strips.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, i) in strips.iter().take(220) {
-        let it = &items[i];
-        out.push(TmLabel {
-            x: it.x / scale, y: it.y / scale, w: it.w / scale, h: st.strip / scale,
-            title: item_name(view, items, i).unwrap_or("").into(),
-            sub: format::size(it.size).into(),
-            kind: 2,
-        });
-    }
-    files.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, i) in files.iter().take(160) {
-        let it = &items[i];
-        out.push(TmLabel {
-            x: it.x / scale, y: it.y / scale, w: it.w / scale, h: it.h / scale,
-            title: item_name(view, items, i).unwrap_or("").into(),
-            sub: format::size(it.size).into(),
-            kind: 0,
-        });
     }
     out
 }
@@ -267,7 +248,6 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
         match tmap::hit(&v.items, x * s, y * s) {
             None => String::new(),
             Some(i) => match v.items[i].kind {
-                Kind::Free => format!("Free Space • {}", format::size(v.items[i].size)),
                 Kind::Rest(_) => format!(
                     "{} small items • {} together\nDouble-click the folder around them to see each one",
                     format::count(v.items[i].n as u64),
@@ -277,7 +257,7 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
                     Some((path, size, files, _, _)) => {
                         let pct = size as f64 * 100.0 / drive_total(st) as f64;
                         let mut t = format!(
-                            "{}\nSize: {} • {:.1}% of drive • {} {}",
+                            "SELECTED: {}\nSize: {} • {:.1}% of Drive • {} {}",
                             path.display(),
                             format::size(size),
                             pct,
@@ -285,7 +265,7 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
                             if files == 1 { "file" } else { "files" }
                         );
                         if v.marked.contains_key(&path) {
-                            t.push_str(" • ✓ Selected for purge");
+                            t.push_str(" • ✓ Selected for Purge");
                         }
                         t
                     }
@@ -424,24 +404,7 @@ pub fn select(ui: &AppWindow, st: &mut AppState, sel: Sel) {
 
 pub fn click(ui: &AppWindow, st: &mut AppState, x: f32, y: f32) {
     let s = st.viz.scale.max(1.0);
-    let Some(i) = tmap::hit(&st.viz.items, x * s, y * s) else { return };
-    let it = &st.viz.items[i];
-    let style = Style::at(s);
-    // Clicking a folder's name strip (or a card header) opens that folder.
-    let strip = match it.kind {
-        Kind::Group | Kind::Pass => Some(style.header),
-        Kind::Dir if style.has_strip(it.w, it.h) => Some(style.strip),
-        _ => None,
-    };
-    if let Some(hh) = strip {
-        if y * s < it.y + hh {
-            if let Some(sel) = item_sel(&st.viz, i) {
-                zoom_to(ui, st, sel.dirs);
-                return;
-            }
-        }
-    }
-    if let Some(sel) = item_sel(&st.viz, i) {
+    if let Some(sel) = tmap::hit(&st.viz.items, x * s, y * s).and_then(|i| item_sel(&st.viz, i)) {
         select(ui, st, sel);
     }
 }
