@@ -46,20 +46,9 @@ impl Category {
         }
     }
 
-    /// RGB colour, matching the mockup palette.
+    /// RGB colour (same palette as the treemap tiles).
     pub fn rgb(self) -> (u8, u8, u8) {
-        match self {
-            Category::Video => (0x8B, 0x3D, 0xFF),
-            Category::Images => (0xFF, 0x2E, 0x88),
-            Category::AppData => (0x2F, 0x6B, 0xFF),
-            Category::Development => (0x3D, 0xD6, 0x5A),
-            Category::AiModels => (0xFF, 0x9A, 0x1F),
-            Category::Apps => (0x22, 0xC7, 0xE0),
-            Category::Downloads => (0xFF, 0x4D, 0x5E), // coral red
-            Category::Documents => (0xFF, 0xD6, 0x2E), // yellow
-            Category::System => (0x64, 0x74, 0x8B),    // slate
-            Category::Other => (0x38, 0xBD, 0xF8),     // sky
-        }
+        PALETTE[self.index()]
     }
 }
 
@@ -221,22 +210,23 @@ mod tests {
 /// Vivid colours for treemap tiles. Index 0..9 match `Category::ALL`; the rest
 /// are extra file families so the map stays colourful. No browns.
 pub const PALETTE: [(u8, u8, u8); 16] = [
-    (0x8B, 0x3D, 0xFF), // 0 video & audio  violet
-    (0xFF, 0x2E, 0x88), // 1 images         hot pink
-    (0x2F, 0x6B, 0xFF), // 2 app data       blue
-    (0x3D, 0xD6, 0x5A), // 3 development    green
-    (0xFF, 0x9A, 0x1F), // 4 AI models      orange
-    (0x22, 0xC7, 0xE0), // 5 apps           cyan
-    (0xFF, 0x4D, 0x5E), // 6 downloads      coral red
-    (0xFF, 0xD6, 0x2E), // 7 documents      yellow
-    (0x64, 0x74, 0x8B), // 8 system         slate
-    (0x38, 0xBD, 0xF8), // 9 other          sky
-    (0x14, 0xB8, 0xA6), // 10 archives & disk images  teal
-    (0xA3, 0xE6, 0x35), // 11 source code   lime
-    (0x63, 0x66, 0xF1), // 12 caches & logs indigo
-    (0xD9, 0x46, 0xEF), // 13 databases     magenta
-    (0xF4, 0x72, 0xB6), // 14 libraries     rose
-    (0xFB, 0x92, 0x3C), // 15 fonts & misc  tangerine
+    // One lightness and saturation for every hue, so no colour shouts.
+    (0x9A, 0x7B, 0xFF), // 0 video & audio  violet
+    (0xF2, 0x7B, 0xA6), // 1 images         soft rose
+    (0x4C, 0x8D, 0xF6), // 2 app data       azure
+    (0x5B, 0xCB, 0x6E), // 3 development    green
+    (0xF2, 0xA5, 0x41), // 4 AI models      amber
+    (0x2B, 0xB5, 0xA0), // 5 apps           teal-green (clearly not azure)
+    (0xF2, 0x77, 0x5F), // 6 downloads      coral
+    (0xE9, 0xCF, 0x5B), // 7 documents      yellow
+    (0x7D, 0x8A, 0xA3), // 8 system         grey-blue
+    (0xA9, 0xB1, 0xC2), // 9 other          light grey
+    (0x45, 0xC4, 0xE0), // 10 archives & disk images  sky cyan
+    (0xB5, 0xD8, 0x5A), // 11 source code   lime
+    (0x7C, 0x83, 0xE8), // 12 caches & logs indigo
+    (0xC7, 0x7D, 0xDB), // 13 databases     orchid
+    (0x94, 0xA3, 0xB8), // 14 libraries     slate
+    (0xD6, 0xE0, 0x7A), // 15 fonts & misc  pale lime
 ];
 
 /// Palette index for a file: its family when we know it, else its category.
@@ -263,6 +253,6 @@ pub fn leaf_color(name: &str, cat: Category) -> u8 {
     }
     // Unknown type: a stable vivid colour from the extension (never grey).
     let h = ext.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    const VIVID: [u8; 8] = [9, 10, 11, 12, 13, 14, 15, 5];
+    const VIVID: [u8; 6] = [10, 11, 12, 13, 6, 0];
     VIVID[(h as usize) % VIVID.len()]
 }

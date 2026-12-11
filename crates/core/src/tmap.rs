@@ -12,9 +12,9 @@ use crate::treemap::squarify;
 pub enum Kind {
     /// A top-level folder of the view: drawn with a header strip.
     Group,
-    /// A folder shown with its contents inside (second level of a card).
-    Dir(u8),
-    /// A folder shown as one tile (deeper than the view shows); double-click opens it.
+    /// A folder: a neutral container (with a name strip when there is room).
+    Dir,
+    /// A folder too small to show its insides: one tile in its main colour.
     Folder(u8),
     /// A file, with its palette colour.
     File(u8),
@@ -57,21 +57,20 @@ pub struct Item {
 /// Sizes that control the look, in device pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
-    /// Height of a top-level folder's header strip.
+    /// Height of a top-level card's header.
     pub header: f32,
+    /// Height of a folder's name strip (only when the folder is big enough).
+    pub strip: f32,
     /// Space between top-level cards.
     pub card_gap: f32,
-    /// Space between tiles.
+    /// Padding inside a folder, around its contents.
+    pub pad: f32,
+    /// Space between file tiles.
     pub gap: f32,
-    /// Corner radius of cards and of tiles.
     pub card_radius: f32,
     pub radius: f32,
-    /// Entries whose tile would be smaller than this (side, in px) are packed.
+    /// Entries smaller than this (side, px) become texture inside their folder.
     pub min_side: f32,
-    /// Room for a folder's name at the top of a second-level folder tile.
-    pub label: f32,
-    /// How many folder levels a card shows (1 = cards only).
-    pub max_depth: u16,
 }
 
 impl Style {
@@ -79,14 +78,18 @@ impl Style {
     pub fn at(scale: f32) -> Self {
         Style {
             header: 26.0 * scale,
+            strip: 17.0 * scale,
             card_gap: 8.0 * scale,
-            gap: 3.0 * scale,
+            pad: 2.0 * scale,
+            gap: 1.0 * scale,
             card_radius: 8.0 * scale,
-            radius: 4.0 * scale,
-            min_side: 26.0 * scale,
-            label: 40.0 * scale,
-            max_depth: 3,
+            radius: 3.0 * scale,
+            min_side: 1.5 * scale,
         }
+    }
+    /// Does a folder of this size get a name strip?
+    pub fn has_strip(&self, w: f32, h: f32) -> bool {
+        w >= self.strip * 4.0 && h >= self.strip * 2.2
     }
 }
 
@@ -164,16 +167,15 @@ pub fn layout(view: &Node, free: Option<u64>, w: f32, h: f32, st: Style) -> Vec<
 
 fn place(node: &Node, mut entries: Vec<Entry>, r: (f32, f32, f32, f32), depth: u16, parent: u32, items: &mut Vec<Item>, st: Style) {
     let (x, y, w, h) = r;
-    if entries.is_empty() || w < 2.0 || h < 2.0 {
+    if entries.is_empty() || w < 1.0 || h < 1.0 {
         return;
     }
-    // Pack everything whose tile would be too small into one "rest" block.
+    // Entries smaller than a pixel or two become one textured block in their folder.
     let total: u64 = entries.iter().map(|e| e.0).sum();
     let scale = (w * h) as f64 / total.max(1) as f64;
     let min_area = (st.min_side * st.min_side) as f64;
     let mut rest = (0u64, 0u32, 9u8);
     if let Some(cut) = entries.iter().position(|e| (e.0 as f64 * scale) < min_area) {
-        // the packed block takes the colour of the biggest thing inside it
         rest.2 = match entries[cut].1 {
             Ref::Leaf(i) => node.leaves[i as usize].color,
             Ref::Child(i) => dominant_color(&node.children[i as usize]),
@@ -184,31 +186,31 @@ fn place(node: &Node, mut entries: Vec<Entry>, r: (f32, f32, f32, f32), depth: u
         entries.truncate(cut);
         entries.push((rest.0, Ref::None, false));
     }
+    // Biggest first: squarify fills from the top-left, so every level reads
+    // largest (top-left) to smallest (bottom-right).
     let sizes: Vec<u64> = entries.iter().map(|e| e.0).collect();
     let rects = squarify(&sizes, w as f64, h as f64);
     for (e, rc) in entries.iter().zip(rects) {
         let (rx, ry, rw, rh) = (x + rc.x as f32, y + rc.y as f32, rc.w as f32, rc.h as f32);
-        if rw < 1.0 || rh < 1.0 {
+        if rw < 0.5 || rh < 0.5 {
             continue;
         }
-        // Top-level cards keep a wider gap than tiles.
-        let g = if depth == 1 { st.card_gap / 2.0 } else { st.gap / 2.0 };
-        let (tx, ty, tw, th) = (rx + g, ry + g, (rw - 2.0 * g).max(1.0), (rh - 2.0 * g).max(1.0));
+        let g = if depth == 1 { st.card_gap / 2.0 } else if rw > 3.0 * st.gap && rh > 3.0 * st.gap { st.gap / 2.0 } else { 0.0 };
+        let (tx, ty, tw, th) = (rx + g, ry + g, (rw - 2.0 * g).max(0.5), (rh - 2.0 * g).max(0.5));
         let base = Item { x: tx, y: ty, w: tw, h: th, kind: Kind::Rest(rest.2), depth, parent, r: e.1, end: 0, size: e.0, n: 0 };
         match e.1 {
             Ref::Child(i) => {
                 let child = &node.children[i as usize];
                 let idx = items.len();
-                let color = dominant_color(child);
                 let card = depth == 1 && th > st.header * 2.0 && tw > st.header * 2.0;
-                let open = card || (depth < st.max_depth && tw > st.min_side * 2.5 && th > st.label + st.min_side);
-                let kind = if card { Kind::Group } else if open { Kind::Dir(color) } else { Kind::Folder(color) };
+                let roomy = tw > st.pad * 4.0 && th > st.pad * 4.0;
+                let kind = if card { Kind::Group } else if roomy { Kind::Dir } else { Kind::Folder(dominant_color(child)) };
                 items.push(Item { kind, ..base });
-                if open {
-                    let top = if card { st.header } else { st.label };
-                    let inset = st.gap * 1.5;
+                if card || roomy {
+                    let top = if card { st.header } else if st.has_strip(tw, th) { st.strip } else { st.pad };
+                    let inset = if card { st.pad * 2.0 } else { st.pad };
                     let inner = (tx + inset, ty + top, tw - 2.0 * inset, th - top - inset);
-                    // Skip through folders that are almost the whole card (Users -> alex).
+                    // A card skips straight through folders that fill it (Users -> alex).
                     let (mut shown, mut holder) = (child, idx as u32);
                     let mut passes = Vec::new();
                     if card {
@@ -216,7 +218,7 @@ fn place(node: &Node, mut entries: Vec<Entry>, r: (f32, f32, f32, f32), depth: u
                             match shown.children.first() {
                                 Some(d) if d.size as f64 >= shown.size as f64 * 0.8 && !d.children.is_empty() => {
                                     let pi = items.len();
-                                    items.push(Item { kind: Kind::Pass, parent: holder, r: Ref::Child(0), depth, end: 0, ..base });
+                                    items.push(Item { kind: Kind::Pass, parent: holder, r: Ref::Child(0), end: 0, ..base });
                                     passes.push(pi);
                                     holder = pi as u32;
                                     shown = d;
@@ -225,7 +227,7 @@ fn place(node: &Node, mut entries: Vec<Entry>, r: (f32, f32, f32, f32), depth: u
                             }
                         }
                     }
-                    if inner.2 >= 4.0 && inner.3 >= 4.0 {
+                    if inner.2 >= 1.0 && inner.3 >= 1.0 {
                         place(shown, entries_of(shown), inner, depth + 1, holder, items, st);
                     }
                     for pi in passes {
@@ -287,31 +289,37 @@ pub fn render(items: &[Item], w: usize, h: usize, st: Style) -> Vec<u8> {
         let r = (it.x, it.y, it.w, it.h);
         match it.kind {
             Kind::Group => {
-                rrect(&mut px, w, h, r, st.card_radius, |_, _| [21, 21, 27]);
-                ring(&mut px, w, h, r, st.card_radius, [38, 38, 47]);
+                rrect(&mut px, w, h, r, st.card_radius, |_, _| [21, 22, 27]);
+                ring(&mut px, w, h, r, st.card_radius, [42, 43, 51]);
             }
-            Kind::Dir(c) => {
-                // a folder tile: deep tint of its colour, children sit inside
-                let [r0, g0, b0] = shade(PALETTE[c as usize], 0.42);
-                rrect(&mut px, w, h, r, st.radius, |_, v| shade((r0, g0, b0), 1.08 - 0.16 * v));
-                ring(&mut px, w, h, r, st.radius, shade(PALETTE[c as usize], 0.75));
+            Kind::Dir => {
+                // neutral container; nesting alternates two dark tones so levels separate
+                let fill = if it.depth % 2 == 0 { [17, 18, 23] } else { [24, 25, 31] };
+                let rad = st.radius.min(it.w / 4.0).min(it.h / 4.0);
+                rrect(&mut px, w, h, r, rad, |_, _| fill);
+                if st.has_strip(it.w, it.h) {
+                    rrect(&mut px, w, h, (it.x, it.y, it.w, st.strip), rad, |_, _| [34, 35, 44]);
+                }
+                ring(&mut px, w, h, r, rad, [44, 45, 55]);
             }
             Kind::File(c) | Kind::Folder(c) => {
-                // small lightness change per tile so neighbours of one type stay distinct
-                let jitter = 0.92 + 0.16 * ((i as u32).wrapping_mul(2654435761) >> 28) as f32 / 15.0;
-                tile(&mut px, w, h, r, st.radius, shade(PALETTE[c as usize], jitter));
+                // tiny lightness change per tile so neighbours of one type stay distinct
+                let jitter = 0.94 + 0.12 * ((i as u32).wrapping_mul(2654435761) >> 28) as f32 / 15.0;
+                let k = if matches!(it.kind, Kind::Folder(_)) { 0.7 } else { jitter };
+                tile(&mut px, w, h, r, st.radius, shade(PALETTE[c as usize], k));
             }
             Kind::Rest(c) => {
+                // too small to draw one by one: a fine texture of their colour
                 let base = PALETTE[c as usize];
-                rrect(&mut px, w, h, r, st.radius, |_, _| shade(base, 0.30));
-                minigrid(&mut px, w, h, r, st, shade(base, 0.85));
+                rrect(&mut px, w, h, r, 1.0, |u, v| {
+                    let t = (((u * 97.0).sin() * (v * 89.0).cos()) * 0.5 + 0.5) * 0.25;
+                    shade(base, 0.55 + t)
+                });
             }
             Kind::Pass => {}
             Kind::Free => {
                 rrect(&mut px, w, h, r, st.card_radius, |_, _| [15, 15, 19]);
                 ring(&mut px, w, h, r, st.card_radius, [38, 38, 47]);
-                let inner = (it.x + st.gap * 2.0, it.y + st.header + st.gap * 2.0, it.w - st.gap * 4.0, it.h - st.header - st.gap * 4.0);
-                squares(&mut px, w, h, inner, st.min_side * 0.5, [30, 30, 38]);
             }
         }
     }
@@ -382,45 +390,15 @@ fn ring(px: &mut [u8], w: usize, h: usize, r: (f32, f32, f32, f32), rad: f32, c:
 /// A file tile: glassy top-to-bottom gradient with a light rim on top.
 fn tile(px: &mut [u8], w: usize, h: usize, r: (f32, f32, f32, f32), rad: f32, c: [u8; 3]) {
     let base = (c[0], c[1], c[2]);
-    let big = r.2 > 6.0 && r.3 > 6.0;
-    rrect(px, w, h, r, if big { rad } else { 1.0 }, |_, v| shade(base, 1.14 - 0.34 * v));
+    let big = r.2 > 8.0 && r.3 > 8.0;
+    let rad = if big { rad.min(r.2 / 4.0).min(r.3 / 4.0) } else { 0.0 };
+    rrect(px, w, h, r, rad, |_, v| shade(base, 1.12 - 0.28 * v));
     if big {
         ring(px, w, h, r, rad, shade(base, 1.35));
     }
 }
 
-/// Packed small entries: a tidy grid of mini rounded squares.
-fn minigrid(px: &mut [u8], w: usize, h: usize, r: (f32, f32, f32, f32), st: Style, c: [u8; 3]) {
-    let cell = (st.min_side * 0.42).max(4.0);
-    let gap = (cell * 0.28).max(1.5);
-    let cols = ((r.2 - gap) / (cell + gap)).floor().max(0.0) as usize;
-    let rows = ((r.3 - gap) / (cell + gap)).floor().max(0.0) as usize;
-    if cols == 0 || rows == 0 {
-        return;
-    }
-    let ox = r.0 + (r.2 - (cols as f32 * (cell + gap) - gap)) / 2.0;
-    let oy = r.1 + (r.3 - (rows as f32 * (cell + gap) - gap)) / 2.0;
-    let base = (c[0], c[1], c[2]);
-    for row in 0..rows {
-        for col in 0..cols {
-            let sq = (ox + col as f32 * (cell + gap), oy + row as f32 * (cell + gap), cell, cell);
-            rrect(px, w, h, sq, cell * 0.22, |_, v| shade(base, 1.08 - 0.25 * v));
-        }
-    }
-}
 
-/// Empty outlined squares (the Free Space panel).
-fn squares(px: &mut [u8], w: usize, h: usize, r: (f32, f32, f32, f32), cell: f32, c: [u8; 3]) {
-    let gap = cell * 0.25;
-    let cols = ((r.2 + gap) / (cell + gap)).floor().max(0.0) as usize;
-    let rows = ((r.3 + gap) / (cell + gap)).floor().max(0.0) as usize;
-    for row in 0..rows {
-        for col in 0..cols {
-            let sq = (r.0 + col as f32 * (cell + gap), r.1 + row as f32 * (cell + gap), cell, cell);
-            ring(px, w, h, sq, cell * 0.2, c);
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -27,7 +27,15 @@ export struct TmLabel {
     h: length,
     title: string,
     sub: string,
-    header: bool,      // a top-level folder's header strip
+    kind: int,         // 1 = card header, 2 = folder name strip, 0 = file tile
+}
+
+// A rectangle on the map, in logical pixels (hover outlines).
+export struct Area {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
 }
 
 // Column widths shared by the header and the rows.
@@ -129,6 +137,8 @@ export component VisualizerPage inherits Rectangle {
     in property <bool> sel-marked;
     in property <bool> sel-is-dir;
     in property <string> tip;
+    in property <Area> hov-rect;
+    in property <Area> hov-parent;
     in property <[LegendEntry]> legend;
     callback go-up();
     callback go-scan();
@@ -243,7 +253,7 @@ export component VisualizerPage inherits Rectangle {
                 padding-bottom: 8px;
                 spacing: 10px;
                 Text {
-                    text: root.sel-show ? root.sel-text : "Click any block to select it • double-click a folder to zoom in";
+                    text: root.sel-show ? root.sel-text : "Click a file to select it  •  Click a folder's name strip to open it  •  Double-click to show in Finder";
                     color: root.sel-show ? Theme.text : Theme.muted;
                     font-family: Theme.mono;
                     font-size: 13px;
@@ -284,28 +294,59 @@ export component VisualizerPage inherits Rectangle {
                 y: l.y;
                 width: l.w;
                 height: l.h;
-                // Card header: name left, share of the drive right
-                if l.header: HorizontalLayout {
+                // Card header: name left, size and share right
+                if l.kind == 1: HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
                     height: 26px;
                     Text { text: l.title; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                    Text { text: l.sub; color: Theme.text-dim; font-size: 13px; vertical-alignment: center; }
+                    Text { text: l.sub; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
                 }
-                // Tile label: white name + size, with a soft dark shadow for any colour
-                if !l.header: VerticalLayout {
-                    padding-left: 9px;
-                    padding-right: 8px;
-                    padding-top: 7px;
+                // Folder name strip: "› name   size" — click it to open the folder
+                if l.kind == 2: HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    height: 17px;
+                    spacing: 4px;
+                    Text { text: "›"; color: Theme.text-dim; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: l.title; color: #d8d8e0; font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: l.sub; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                }
+                // File tile: white name + size, with a soft dark shadow for any colour
+                if l.kind == 0: VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    padding-top: 6px;
                     spacing: 1px;
                     alignment: start;
                     Rectangle {
                         height: name.preferred-height;
-                        Text { x: 1px; y: 1px; width: parent.width; text: l.title; color: #00000070; font-size: 14px; font-weight: 600; overflow: elide; }
-                        name := Text { x: 0; y: 0; width: parent.width; text: l.title; color: #ffffff; font-size: 14px; font-weight: 600; overflow: elide; }
+                        Text { x: 1px; y: 1px; width: parent.width; text: l.title; color: #00000070; font-size: 13px; font-weight: 600; overflow: elide; }
+                        name := Text { x: 0; y: 0; width: parent.width; text: l.title; color: #ffffff; font-size: 13px; font-weight: 600; overflow: elide; }
                     }
-                    Text { text: l.sub; color: #ffffffc0; font-size: 12px; overflow: elide; }
+                    Text { text: l.sub; color: #ffffffc0; font-size: 11px; overflow: elide; }
                 }
+            }
+
+            // Hover: the folder lights up, the exact block gets a white outline
+            if root.hov-parent.w > 0: Rectangle {
+                x: root.hov-parent.x;
+                y: root.hov-parent.y;
+                width: root.hov-parent.w;
+                height: root.hov-parent.h;
+                border-width: 1px;
+                border-color: #ffffff55;
+                border-radius: 3px;
+            }
+            if root.hov-rect.w > 0: Rectangle {
+                x: root.hov-rect.x - 1px;
+                y: root.hov-rect.y - 1px;
+                width: root.hov-rect.w + 2px;
+                height: root.hov-rect.h + 2px;
+                border-width: 2px;
+                border-color: #ffffffd0;
+                border-radius: 3px;
+                background: #ffffff14;
             }
 
             if root.sel-show: Rectangle {
@@ -321,6 +362,7 @@ export component VisualizerPage inherits Rectangle {
             }
 
             touch := TouchArea {
+                mouse-cursor: pointer;
                 moved => { root.map-hover(self.mouse-x, self.mouse-y); }
                 clicked => { root.map-click(self.mouse-x, self.mouse-y); }
                 double-clicked => { root.map-double(self.mouse-x, self.mouse-y); }

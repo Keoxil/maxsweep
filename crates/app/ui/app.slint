@@ -1,16 +1,15 @@
 import { Theme } from "theme.slint";
 import { MonoText, PurgeButton, OutlineButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
-import { VisualizerPage, TreeRow, TmLabel } from "visualizer_page.slint";
+import { VisualizerPage, TreeRow, TmLabel, Area } from "visualizer_page.slint";
 import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
 import { SweepPage, SweepRow, BarPiece } from "sweep_page.slint";
 import { AppsPage, AppRow, AppFile } from "apps_page.slint";
 
-export { ItemRow, LegendEntry, Cell, TreeRow, TmLabel, Chip, LargeRow, SweepRow, BarPiece, AppRow, AppFile }
+export { ItemRow, LegendEntry, Cell, TreeRow, TmLabel, Area, Chip, LargeRow, SweepRow, BarPiece, AppRow, AppFile }
 
 component Tab inherits Rectangle {
     in property <string> label;
-    in property <string> number;
     in property <bool> active;
     callback clicked();
     height: 40px;
@@ -25,16 +24,6 @@ component Tab inherits Rectangle {
             color: root.active ? Theme.text : Theme.text-dim;
             font-size: 19px;
             vertical-alignment: center;
-        }
-        // Superscript-style tab number, e.g. [01]
-        VerticalLayout {
-            padding-top: 7px;
-            alignment: start;
-            Text {
-                text: "[" + root.number + "]";
-                color: root.active ? Theme.text : Theme.muted;
-                font-size: 12px;
-            }
         }
     }
     touch := TouchArea {
@@ -138,6 +127,8 @@ export component AppWindow inherits Window {
     in property <bool> vz-sel-marked;
     in property <bool> vz-sel-is-dir;
     in property <string> vz-tip;
+    in property <Area> vz-hov-rect;
+    in property <Area> vz-hov-parent;
     in property <string> vz-selected-text: "0 B SELECTED FOR PURGE";
     in property <string> vz-safe-text;
     in property <bool> vz-has-selection;
@@ -236,11 +227,11 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Rectangle { width: 22px; Rectangle { width: 1px; height: 26px; background: Theme.border-strong; } }
-                Tab { y: 11px; label: "Scan"; number: "01"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                Tab { y: 11px; label: "Visualizer"; number: "02"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                Tab { y: 11px; label: "Large Files"; number: "03"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                Tab { y: 11px; label: "Sweep"; number: "04"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                Tab { y: 11px; label: "Apps"; number: "05"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                Tab { y: 11px; label: "Scan"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                Tab { y: 11px; label: "Visualizer"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                Tab { y: 11px; label: "Large Files"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                Tab { y: 11px; label: "Sweep"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                Tab { y: 11px; label: "Apps"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
                 Rectangle { horizontal-stretch: 1; }
                 Text { text: root.free-text; color: Theme.text-dim; font-size: 19px; vertical-alignment: center; }
                 Rectangle {
@@ -305,6 +296,8 @@ export component AppWindow inherits Window {
                 sel-marked: root.vz-sel-marked;
                 sel-is-dir: root.vz-sel-is-dir;
                 tip: root.vz-tip;
+                hov-rect: root.vz-hov-rect;
+                hov-parent: root.vz-hov-parent;
                 legend: root.legend-top;
                 go-up => { root.vz-up(); }
                 go-scan => { root.active-tab = 0; }

@@ -3,7 +3,7 @@
 //! labels, the selection outline and the tooltip on top of it.
 
 use crate::state::AppState;
-use crate::{AppWindow, TmLabel, TreeRow};
+use crate::{AppWindow, Area, TmLabel, TreeRow};
 use maxsweep_core::tmap::{self, Kind, Ref, Style};
 use maxsweep_core::{disk, format, Category, Node};
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
@@ -168,59 +168,48 @@ fn card_title(view: &Node, items: &[tmap::Item], i: usize) -> String {
     parts.join(" / ")
 }
 
-/// Text labels: every folder header, plus the biggest blocks that have room for text.
+/// Text labels: card headers, folder name strips, and files with room for text.
+/// kind 1 = card header, 2 = folder strip, 0 = file tile.
 fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec<TmLabel> {
-    let header = Style::at(scale).header;
+    let st = Style::at(scale);
     let mut out = Vec::new();
-    let mut big: Vec<(f32, usize)> = Vec::new();
+    let mut strips: Vec<(f32, usize)> = Vec::new();
+    let mut files: Vec<(f32, usize)> = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let (w, h) = (it.w / scale, it.h / scale);
         match it.kind {
             Kind::Group => {
                 let pct = it.size as f64 * 100.0 / total as f64;
                 out.push(TmLabel {
-                    x: it.x / scale,
-                    y: it.y / scale,
-                    w,
-                    h: header / scale,
+                    x: it.x / scale, y: it.y / scale, w, h: st.header / scale,
                     title: card_title(view, items, i).into(),
-                    sub: format!("~{pct:.1}%").into(),
-                    header: true,
+                    sub: format!("{} • ~{pct:.1}%", format::size(it.size)).into(),
+                    kind: 1,
                 });
             }
-            Kind::Free => out.push(TmLabel {
-                x: it.x / scale,
-                y: it.y / scale,
-                w,
-                h: 40.0,
-                title: "Free Space".into(),
-                sub: format::size(it.size).into(),
-                header: true,
-            }),
-            Kind::File(_) | Kind::Folder(_) | Kind::Dir(_) if w >= 90.0 && h >= 44.0 => big.push((w * h, i)),
-            Kind::Rest(_) if w >= 110.0 && h >= 44.0 => out.push(TmLabel {
-                x: it.x / scale,
-                y: it.y / scale,
-                w,
-                h,
-                title: format!("{} small files", format::count(it.n as u64)).into(),
-                sub: format::size(it.size).into(),
-                header: false,
-            }),
+            Kind::Dir if st.has_strip(it.w, it.h) && w >= 70.0 => strips.push((w * h, i)),
+            Kind::File(_) | Kind::Folder(_) if w >= 86.0 && h >= 40.0 => files.push((w * h, i)),
             _ => {}
         }
     }
-    big.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, i) in big.iter().take(160) {
+    strips.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for &(_, i) in strips.iter().take(220) {
         let it = &items[i];
         out.push(TmLabel {
-            x: it.x / scale,
-            y: it.y / scale,
-            w: it.w / scale,
-            h: it.h / scale,
+            x: it.x / scale, y: it.y / scale, w: it.w / scale, h: st.strip / scale,
             title: item_name(view, items, i).unwrap_or("").into(),
             sub: format::size(it.size).into(),
-            header: false,
+            kind: 2,
+        });
+    }
+    files.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for &(_, i) in files.iter().take(160) {
+        let it = &items[i];
+        out.push(TmLabel {
+            x: it.x / scale, y: it.y / scale, w: it.w / scale, h: it.h / scale,
+            title: item_name(view, items, i).unwrap_or("").into(),
+            sub: format::size(it.size).into(),
+            kind: 0,
         });
     }
     out
@@ -307,6 +296,25 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
     };
     if ui.get_vz_tip() != text.as_str() {
         ui.set_vz_tip(text.into());
+    }
+    // Outline what is under the pointer, and light up its folder.
+    let hit = if x < 0.0 { None } else { tmap::hit(&v.items, x * s, y * s) };
+    match hit.filter(|&i| v.items[i].kind != Kind::Pass) {
+        Some(i) => {
+            let it = &v.items[i];
+            ui.set_vz_hov_rect(Area { x: it.x / s, y: it.y / s, w: it.w / s, h: it.h / s });
+            let p = it.parent;
+            if p != u32::MAX {
+                let pi = &v.items[p as usize];
+                ui.set_vz_hov_parent(Area { x: pi.x / s, y: pi.y / s, w: pi.w / s, h: pi.h / s });
+            } else {
+                ui.set_vz_hov_parent(Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+            }
+        }
+        None => {
+            ui.set_vz_hov_rect(Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+            ui.set_vz_hov_parent(Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        }
     }
 }
 
@@ -416,7 +424,24 @@ pub fn select(ui: &AppWindow, st: &mut AppState, sel: Sel) {
 
 pub fn click(ui: &AppWindow, st: &mut AppState, x: f32, y: f32) {
     let s = st.viz.scale.max(1.0);
-    if let Some(sel) = tmap::hit(&st.viz.items, x * s, y * s).and_then(|i| item_sel(&st.viz, i)) {
+    let Some(i) = tmap::hit(&st.viz.items, x * s, y * s) else { return };
+    let it = &st.viz.items[i];
+    let style = Style::at(s);
+    // Clicking a folder's name strip (or a card header) opens that folder.
+    let strip = match it.kind {
+        Kind::Group | Kind::Pass => Some(style.header),
+        Kind::Dir if style.has_strip(it.w, it.h) => Some(style.strip),
+        _ => None,
+    };
+    if let Some(hh) = strip {
+        if y * s < it.y + hh {
+            if let Some(sel) = item_sel(&st.viz, i) {
+                zoom_to(ui, st, sel.dirs);
+                return;
+            }
+        }
+    }
+    if let Some(sel) = item_sel(&st.viz, i) {
         select(ui, st, sel);
     }
 }
