@@ -97,7 +97,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_status(
         format!("Ready to scan {} • read-only until you confirm a sweep", volume_name()).into(),
     );
-    set_map(&ui, None);
+    set_map(&ui, None, MapStage::Idle);
+    play_reveal(&ui);
 
     let pending: Arc<Mutex<Option<(ScanResult, Vec<DupGroup>)>>> = Arc::new(Mutex::new(None));
     let progress: Rc<RefCell<Option<Arc<Live>>>> = Rc::new(RefCell::new(None));
@@ -143,6 +144,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let state = state.clone();
             let progress = progress.clone();
             let poll_weak = Rc::downgrade(&poll);
+            let tick = std::cell::Cell::new(0u32);
             poll.start(TimerMode::Repeated, Duration::from_millis(120), move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 if let Some(p) = progress.borrow().as_ref() {
@@ -158,6 +160,13 @@ fn main() -> Result<(), slint::PlatformError> {
                             .into(),
                         );
                     } else {
+                        // Paint the map with what has been counted so far (~3 times a second).
+                        tick.set(tick.get() + 1);
+                        if tick.get() % 3 == 0 {
+                            let cats: [u64; Category::ALL.len()] =
+                                std::array::from_fn(|i| p.scan.cats[i].load(Ordering::Relaxed));
+                            set_map(&ui, Some(&cats), MapStage::Scanning);
+                        }
                         let files = p.scan.files.load(Ordering::Relaxed);
                         let bytes = p.scan.bytes.load(Ordering::Relaxed);
                         ui.set_headline(format::size(bytes).into());
@@ -369,6 +378,15 @@ mod devshot {
                 ui.invoke_start_scan();
             }
         });
+        // MAXSWEEP_SNAPSHOT_MID=out.png also photographs the map 6 s into the scan.
+        if let Some(mid) = std::env::var_os("MAXSWEEP_SNAPSHOT_MID") {
+            let ui_weak = ui.as_weak();
+            Timer::single_shot(Duration::from_millis(6400), move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    save(&ui, std::path::Path::new(&mid));
+                }
+            });
+        }
     }
 
     pub fn after_scan(ui: &AppWindow) {
@@ -379,11 +397,18 @@ mod devshot {
         let Some(out) = std::env::var_os("MAXSWEEP_SNAPSHOT") else { return };
         let ui_weak = ui.as_weak();
         // Give the renderer a moment to paint the results first.
-        Timer::single_shot(Duration::from_millis(700), move || {
+        Timer::single_shot(Duration::from_millis(1800), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            save(&ui, std::path::Path::new(&out));
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    /// Save a PNG picture of the window.
+    fn save(ui: &AppWindow, out: &std::path::Path) {
             match ui.window().take_snapshot() {
                 Ok(buf) => {
-                    let out = std::path::PathBuf::from(&out);
+                    let out = out.to_path_buf();
                     let bmp = out.with_extension("bmp");
                     if let Err(e) = write_bmp(&bmp, buf.width(), buf.height(), buf.as_bytes()) {
                         eprintln!("MaxSweep: snapshot failed: {e}");
@@ -400,8 +425,6 @@ mod devshot {
                 }
                 Err(e) => eprintln!("MaxSweep: take_snapshot not supported: {e}"),
             }
-            let _ = slint::quit_event_loop();
-        });
     }
 
     /// Minimal 32-bit BMP writer (top-down, BGRA) so we need no image crate.
@@ -465,7 +488,7 @@ fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult, dups: &[DupGrou
         ));
     }
     ui.set_status(status.into());
-    set_map(ui, Some(&r));
+    set_map(ui, Some(&r.categories), MapStage::Done);
     st.load_large(&r.items, dups);
     st.load_junk(maxsweep_core::junk::find_junk(&r, &dirs_home()));
     st.load(r, LIST_LIMIT);
@@ -526,8 +549,29 @@ fn update_selection(ui: &AppWindow, st: &AppState) {
     ui.set_has_selection(sel > 0);
 }
 
+/// Hide the squares, then let them sweep in from the left.
+fn play_reveal(ui: &AppWindow) {
+    ui.set_map_reveal(false);
+    let ui_weak = ui.as_weak();
+    Timer::single_shot(Duration::from_millis(80), move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_map_reveal(true);
+        }
+    });
+}
+
 /// Block map + legend. Each cell is one slice of the whole disk.
-fn set_map(ui: &AppWindow, r: Option<&ScanResult>) {
+/// How the map was reached: before any scan, while scanning, or finished.
+#[derive(Clone, Copy, PartialEq)]
+enum MapStage {
+    Idle,
+    Scanning,
+    Done,
+}
+
+/// Block map + legend. Each square is one slice of the whole disk, filled
+/// column by column from the left: categories, then unscanned space, then free.
+fn set_map(ui: &AppWindow, cats: Option<&[u64; Category::ALL.len()]>, stage: MapStage) {
     let n = MAP_COLUMNS * MAP_ROWS;
     let (total, avail) = disk::disk_space(std::path::Path::new("/")).unwrap_or((1, 0));
     let total = total.max(1);
@@ -538,49 +582,73 @@ fn set_map(ui: &AppWindow, r: Option<&ScanResult>) {
 
     let to_cells = |bytes: u64| ((bytes as f64 / total as f64) * n as f64).round() as usize;
     let mut scanned = 0u64;
-    if let Some(r) = r {
-        for c in Category::ALL {
-            let b = r.categories[c.index()];
-            if b == 0 {
-                continue;
-            }
-            scanned += b;
-            let k = to_cells(b).min(n - cells.len());
-            cells.extend(std::iter::repeat_n(Cell { color: rgb(c), kind: 0 }, k));
-            let entry = LegendEntry {
-                label: c.label().into(),
-                value: format::size(b).into(),
-                color: rgb(c),
-                outline: false,
-            };
-            if top.len() < 7 { top.push(entry) } else { bottom.push(entry) }
+    for c in Category::ALL {
+        let b = cats.map(|a| a[c.index()]).unwrap_or(0);
+        if b == 0 {
+            continue;
         }
+        scanned += b;
+        let k = to_cells(b).min(n - cells.len());
+        let label = format!("{} • {}", c.label(), format::size(b));
+        cells.extend(std::iter::repeat_n(Cell { color: rgb(c), kind: 0, label: label.into() }, k));
+        let entry = LegendEntry {
+            label: c.label().into(),
+            value: format::size(b).into(),
+            color: rgb(c),
+            outline: false,
+            hatch: false,
+        };
+        if top.len() < 6 { top.push(entry) } else { bottom.push(entry) }
     }
+
+    let unscanned = used.saturating_sub(scanned);
+    let (grey_name, grey_tip) = match stage {
+        MapStage::Done => ("System & Purgeable", "snapshots, purgeable space and protected folders"),
+        MapStage::Scanning => ("Not scanned yet", "being read right now"),
+        MapStage::Idle => ("Used", "press START SCAN to see what it is"),
+    };
+    let grey_label: SharedString =
+        format!("{} • {} — {}", grey_name, format::size(unscanned), grey_tip).into();
     let used_cells = to_cells(used).min(n);
     while cells.len() < used_cells {
-        cells.push(Cell { color: Color::from_rgb_u8(0x26, 0x26, 0x2c), kind: 1 });
+        cells.push(Cell { color: Color::from_rgb_u8(0x1c, 0x1c, 0x22), kind: 1, label: grey_label.clone() });
     }
+    let free_label: SharedString =
+        format!("Free Space • {} — available right now", format::size(avail)).into();
     while cells.len() < n {
-        cells.push(Cell { color: Color::from_argb_u8(0, 0, 0, 0), kind: 2 });
+        cells.push(Cell { color: Color::from_argb_u8(0, 0, 0, 0), kind: 2, label: free_label.clone() });
     }
-    let unscanned = used.saturating_sub(scanned);
+
     bottom.push(LegendEntry {
-        label: if r.is_some() { "System & Purgeable" } else { "Used" }.into(),
-        value: format::size(if r.is_some() { unscanned } else { used }).into(),
-        color: Color::from_rgb_u8(0x3a, 0x3a, 0x42),
+        label: grey_name.into(),
+        value: format::size(unscanned).into(),
+        color: Color::from_rgb_u8(0x1c, 0x1c, 0x22),
         outline: false,
+        hatch: true,
     });
     bottom.push(LegendEntry {
         label: "Free Space".into(),
         value: format::size(avail).into(),
         color: Color::from_argb_u8(0, 0, 0, 0),
         outline: true,
+        hatch: false,
     });
-    ui.set_cells(ModelRc::new(VecModel::from(cells)));
+    // Replace the model in place when the size matches, so squares animate their
+    // colour change (scanning, deleting) instead of being rebuilt.
+    let current = ui.get_cells();
+    match current.as_any().downcast_ref::<VecModel<Cell>>() {
+        Some(model) if model.row_count() == cells.len() => {
+            for (i, c) in cells.into_iter().enumerate() {
+                if model.row_data(i).as_ref() != Some(&c) {
+                    model.set_row_data(i, c);
+                }
+            }
+        }
+        _ => ui.set_cells(ModelRc::new(VecModel::from(cells))),
+    }
     ui.set_legend_top(ModelRc::new(VecModel::from(top)));
     ui.set_legend_bottom(ModelRc::new(VecModel::from(bottom)));
 }
-
 
 // ---------------------------------------------------------------- Visualizer
 

@@ -100,7 +100,7 @@ export component OutlineButton inherits Rectangle {
     }
 }
 
-// The magenta call to action with corner brackets and glow.
+// The main call to action: silver button with corner brackets and a soft glow.
 export component PurgeButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
@@ -114,8 +114,8 @@ export component PurgeButton inherits Rectangle {
         height: 14px;
         viewbox-width: 14;
         viewbox-height: 14;
-        stroke: Theme.accent;
-        stroke-width: 2.5px;
+        stroke: touch.has-hover && root.enabled ? #f4f4f8 : #8c8c99;
+        stroke-width: 2px;
         fill: transparent;
         commands: i == 0 ? "M1 13 V1 H13" : i == 1 ? "M1 1 H13 V13" : i == 2 ? "M1 1 V13 H13" : "M1 13 H13 V1";
         opacity: root.enabled ? 1 : 0.4;
@@ -126,13 +126,18 @@ export component PurgeButton inherits Rectangle {
         width: parent.width - 20px;
         height: parent.height - 20px;
         border-radius: 4px;
-        background: touch.pressed ? #e02fbf : touch.has-hover ? #ff5ee0 : Theme.accent;
-        drop-shadow-blur: root.enabled ? 24px : 0px;
-        drop-shadow-color: #ff3fd880;
-        opacity: root.enabled ? 1 : 0.45;
+        background: touch.pressed
+            ? @linear-gradient(180deg, #c9c9d2 0%, #b4b4be 100%)
+            : touch.has-hover
+                ? @linear-gradient(180deg, #ffffff 0%, #dcdce4 100%)
+                : @linear-gradient(180deg, #f2f2f6 0%, #c8c8d2 100%);
+        drop-shadow-blur: root.enabled ? (touch.has-hover ? 30px : 20px) : 0px;
+        drop-shadow-color: #ffffff38;
+        opacity: root.enabled ? 1 : 0.35;
+        animate drop-shadow-blur { duration: 200ms; }
         label := Text {
             text: root.text;
-            color: #120012;
+            color: #0d0d12;
             font-family: Theme.mono;
             font-size: 18px;
             font-weight: 800;

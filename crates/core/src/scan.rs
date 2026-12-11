@@ -95,6 +95,8 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub errors: AtomicU64,
     pub cancel: AtomicBool,
+    /// Bytes per category so far, so the UI can paint the map while scanning.
+    pub cats: [AtomicU64; Category::ALL.len()],
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +114,6 @@ struct Shared<'a> {
     items: Mutex<Vec<Item>>,
     inodes: Mutex<HashSet<(u64, u64)>>,
     dups: Mutex<Vec<(PathBuf, u64, Option<SystemTime>)>>,
-    cats: [AtomicU64; Category::ALL.len()],
 }
 
 /// Scan `root` recursively using all CPU cores. Read-only.
@@ -125,7 +126,6 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
         items: Mutex::new(Vec::new()),
         inodes: Mutex::new(HashSet::new()),
         dups: Mutex::new(Vec::new()),
-        cats: Default::default(),
     };
     let ctx = ctx_for_dir(
         root,
@@ -141,7 +141,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
     items.truncate(opts.max_items);
 
     let mut categories = [0u64; Category::ALL.len()];
-    for (i, c) in shared.cats.iter().enumerate() {
+    for (i, c) in progress.cats.iter().enumerate() {
         categories[i] = c.load(Ordering::Relaxed);
     }
     ScanResult {
@@ -285,7 +285,7 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
     }
     for (i, v) in local_cats.iter().enumerate() {
         if *v > 0 {
-            sh.cats[i].fetch_add(*v, Ordering::Relaxed);
+            sh.progress.cats[i].fetch_add(*v, Ordering::Relaxed);
         }
     }
     sh.progress.files.fetch_add(node.files, Ordering::Relaxed);

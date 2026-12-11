@@ -57,8 +57,8 @@ impl Category {
             Category::Apps => (0x22, 0xC7, 0xE0),
             Category::Downloads => (0xFF, 0xD6, 0x2E),
             Category::Documents => (0xFF, 0xE8, 0x7A),
-            Category::System => (0x5A, 0x5F, 0x6B),
-            Category::Other => (0x9A, 0x9E, 0xA8),
+            Category::System => (0x6E, 0x86, 0xA8), // slate blue, not grey: grey means "not scanned"
+            Category::Other => (0xC8, 0xA2, 0x7A),  // sand
         }
     }
 }

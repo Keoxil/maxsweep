@@ -79,6 +79,7 @@ export component AppWindow inherits Window {
     in property <string> free-text;
     in property <float> used-fraction;
     in property <[Cell]> cells;
+    in property <bool> map-reveal: true;
     in property <[LegendEntry]> legend-top;
     in property <[LegendEntry]> legend-bottom;
     in property <[ItemRow]> items;
@@ -189,6 +190,7 @@ export component AppWindow inherits Window {
                 status: root.status;
                 sort-label: root.sort-label;
                 cells: root.cells;
+                map-reveal: root.map-reveal;
                 legend-top: root.legend-top;
                 legend-bottom: root.legend-bottom;
                 items: root.items;
