@@ -1,12 +1,12 @@
 import { Theme } from "theme.slint";
 import { MonoText, PurgeButton, OutlineButton } from "components.slint";
 import { ScanPage, ItemRow, LegendEntry, Cell } from "scan_page.slint";
-import { VisualizerPage, Tile, DirRow } from "visualizer_page.slint";
+import { VisualizerPage, TreeRow, TmLabel } from "visualizer_page.slint";
 import { LargeFilesPage, Chip, LargeRow } from "large_files_page.slint";
 import { SweepPage, SweepRow, BarPiece } from "sweep_page.slint";
 import { AppsPage, AppRow, AppFile } from "apps_page.slint";
 
-export { ItemRow, LegendEntry, Cell, Tile, DirRow, Chip, LargeRow, SweepRow, BarPiece, AppRow, AppFile }
+export { ItemRow, LegendEntry, Cell, TreeRow, TmLabel, Chip, LargeRow, SweepRow, BarPiece, AppRow, AppFile }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -121,12 +121,26 @@ export component AppWindow inherits Window {
     in property <string> confirm-yes-text;
     in property <bool> confirm-danger;
     // Visualizer tab
-    in property <string> viz-name;
-    in property <string> viz-path;
-    in property <string> viz-size;
-    in property <bool> viz-can-up;
-    in property <[Tile]> viz-tiles;
-    in property <[DirRow]> viz-dirs;
+    in property <string> vz-headline;
+    in property <string> vz-status;
+    in property <string> vz-breadcrumb;
+    in property <bool> vz-can-up;
+    in property <[TreeRow]> vz-rows;
+    in-out property <length> vz-tree-scroll;
+    in property <image> vz-map;
+    in property <[TmLabel]> vz-labels;
+    in property <bool> vz-sel-show;
+    in property <length> vz-sel-x;
+    in property <length> vz-sel-y;
+    in property <length> vz-sel-w;
+    in property <length> vz-sel-h;
+    in property <string> vz-sel-text;
+    in property <bool> vz-sel-marked;
+    in property <bool> vz-sel-is-dir;
+    in property <string> vz-tip;
+    in property <string> vz-selected-text: "0 B SELECTED FOR PURGE";
+    in property <string> vz-safe-text;
+    in property <bool> vz-has-selection;
     // Large Files tab
     in property <string> lf-headline;
     in property <string> lf-badge;
@@ -187,9 +201,18 @@ export component AppWindow inherits Window {
     callback ap-uninstall();
     callback confirm-yes();
     callback confirm-no();
-    callback viz-open(int);
-    callback viz-up();
-    callback viz-reveal();
+    callback vz-up();
+    callback vz-row-open(int);
+    callback vz-row-pick(int);
+    callback vz-row-zoom(int);
+    callback vz-row-mark(int);
+    callback vz-map-resized(length, length);
+    callback vz-map-hover(length, length);
+    callback vz-map-click(length, length);
+    callback vz-map-double(length, length);
+    callback vz-sel-reveal();
+    callback vz-sel-mark();
+    callback vz-sel-zoom();
     callback lf-pick(int);
     callback lf-toggle(int);
     callback lf-reveal(int);
@@ -265,16 +288,37 @@ export component AppWindow inherits Window {
             }
             if root.active-tab == 1: VisualizerPage {
                 scanned: root.scanned;
-                folder-name: root.viz-name;
-                folder-path: root.viz-path;
-                folder-size: root.viz-size;
-                can-go-up: root.viz-can-up;
-                tiles: root.viz-tiles;
-                dirs: root.viz-dirs;
-                open-child(i) => { root.viz-open(i); }
-                go-up => { root.viz-up(); }
-                reveal-folder => { root.viz-reveal(); }
+                headline: root.vz-headline;
+                status: root.vz-status;
+                breadcrumb: root.vz-breadcrumb;
+                can-go-up: root.vz-can-up;
+                rows: root.vz-rows;
+                tree-scroll <=> root.vz-tree-scroll;
+                map: root.vz-map;
+                labels: root.vz-labels;
+                sel-show: root.vz-sel-show;
+                sel-x: root.vz-sel-x;
+                sel-y: root.vz-sel-y;
+                sel-w: root.vz-sel-w;
+                sel-h: root.vz-sel-h;
+                sel-text: root.vz-sel-text;
+                sel-marked: root.vz-sel-marked;
+                sel-is-dir: root.vz-sel-is-dir;
+                tip: root.vz-tip;
+                legend: root.legend-top;
+                go-up => { root.vz-up(); }
                 go-scan => { root.active-tab = 0; }
+                row-open(i) => { root.vz-row-open(i); }
+                row-pick(i) => { root.vz-row-pick(i); }
+                row-zoom(i) => { root.vz-row-zoom(i); }
+                row-mark(i) => { root.vz-row-mark(i); }
+                map-resized(w, h) => { root.vz-map-resized(w, h); }
+                map-hover(x, y) => { root.vz-map-hover(x, y); }
+                map-click(x, y) => { root.vz-map-click(x, y); }
+                map-double(x, y) => { root.vz-map-double(x, y); }
+                sel-reveal => { root.vz-sel-reveal(); }
+                sel-mark => { root.vz-sel-mark(); }
+                sel-zoom => { root.vz-sel-zoom(); }
             }
             if root.active-tab == 2: LargeFilesPage {
                 scanned: root.scanned;
@@ -332,7 +376,7 @@ export component AppWindow inherits Window {
             }
 
             // Floating purge bar
-            if ((root.active-tab == 0 || root.active-tab == 2) && root.scanned) || (root.active-tab == 4 && !root.ap-loading): Rectangle {
+            if ((root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2) && root.scanned) || (root.active-tab == 4 && !root.ap-loading): Rectangle {
                 x: parent.width - self.width - 36px;
                 y: parent.height - self.height - 30px;
                 width: bar.preferred-width;
@@ -352,16 +396,16 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         HorizontalLayout {
                             spacing: 14px;
-                            Text { text: root.active-tab == 4 ? root.ap-selected-text : root.active-tab == 2 ? root.lf-selected-text : root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 4 ? root.ap-selected-text : root.active-tab == 1 ? root.vz-selected-text : root.active-tab == 2 ? root.lf-selected-text : root.selected-text; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                             Text { text: "•"; color: Theme.muted; font-size: 18px; }
-                            Text { text: root.active-tab == 4 ? root.ap-safe-text : root.active-tab == 2 ? root.lf-safe-text : root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
+                            Text { text: root.active-tab == 4 ? root.ap-safe-text : root.active-tab == 1 ? root.vz-safe-text : root.active-tab == 2 ? root.lf-safe-text : root.safe-text; color: Theme.text-dim; font-family: Theme.mono; font-size: 18px; font-weight: 700; letter-spacing: 0.8px; }
                         }
                         MonoText { text: root.active-tab == 4 ? "[ COMPLETE APP DELETION PROTOCOL ]" : "[ EXECUTE PURGE PROTOCOL ]"; font-size: 14px; }
                     }
                     PurgeButton {
                         y: (parent.height - self.height) / 2;
                         text: root.active-tab == 4 ? "UNINSTALL & PURGE SELECTED" : "SWEEP SELECTED ITEMS";
-                        enabled: root.active-tab == 4 ? root.ap-has-selection : root.active-tab == 2 ? root.lf-has-selection : root.has-selection;
+                        enabled: root.active-tab == 4 ? root.ap-has-selection : root.active-tab == 1 ? root.vz-has-selection : root.active-tab == 2 ? root.lf-has-selection : root.has-selection;
                         clicked => { if root.active-tab == 4 { root.ap-uninstall(); } else { root.sweep(); } }
                     }
                 }

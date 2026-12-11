@@ -2,7 +2,7 @@ use maxsweep_core::apps::{AppInfo, Leftover};
 use maxsweep_core::dupes::DupGroup;
 use maxsweep_core::junk::{JunkEntry, JunkGroup};
 use maxsweep_core::purge::{Mode, Target};
-use maxsweep_core::{Category, Item, Node, ScanResult};
+use maxsweep_core::{Category, Item, ScanResult};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -72,10 +72,8 @@ pub struct AppState {
     pub items: Vec<Entry>,
     pub sort: SortMode,
     pub last: Option<ScanResult>,
-    /// Visualizer: child indices from the scan root down to the folder on screen.
-    pub viz_path: Vec<usize>,
-    /// Visualizer: which child each tile/row opens (None = not a folder).
-    pub viz_targets: Vec<Option<usize>>,
+    /// Visualizer tab (tree table + WizTree-style map).
+    pub viz: crate::viz::Viz,
     /// Large Files: every big file plus spare duplicate copies.
     pub large: Vec<LargeEntry>,
     pub lf_filter: usize,
@@ -150,7 +148,7 @@ impl AppState {
         let items: Vec<Item> = r.items.drain(..).take(limit).collect();
         self.items = items.into_iter().map(|item| Entry { item, selected: false }).collect();
         self.last = Some(r);
-        self.viz_path.clear();
+        self.viz = Default::default();
         self.apply_sort();
     }
 
@@ -227,6 +225,10 @@ impl AppState {
         }
         self.orphans.retain(|o| !gone(&o.0.path));
         if let Some(r) = self.last.as_mut() {
+            // Keep the scan tree (Visualizer) in step with the disk.
+            for p in removed {
+                r.remove_path(p);
+            }
             for &(c, b) in freed_by_cat {
                 let v = &mut r.categories[c.index()];
                 *v = v.saturating_sub(b);
@@ -291,17 +293,6 @@ impl AppState {
         })
     }
 
-    /// The folder the Visualizer is showing, and its path on disk.
-    pub fn viz_node(&self) -> Option<(&Node, PathBuf)> {
-        let r = self.last.as_ref()?;
-        let mut node = &r.root;
-        let mut path = r.root_path.clone();
-        for &i in &self.viz_path {
-            node = node.children.get(i)?;
-            path.push(&*node.name);
-        }
-        Some((node, path))
-    }
 
     pub fn apply_sort(&mut self) {
         match self.sort {

@@ -9,7 +9,8 @@ pub mod format;
 pub mod junk;
 pub mod purge;
 pub mod scan;
+pub mod tmap;
 pub mod treemap;
 
 pub use category::Category;
-pub use scan::{scan, Item, Node, Progress, ScanOptions, ScanResult};
+pub use scan::{scan, Item, Leaf, Node, Progress, ScanOptions, ScanResult};

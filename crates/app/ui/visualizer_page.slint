@@ -1,237 +1,351 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { MonoText, Badge, OutlineButton } from "components.slint";
+import { MonoText, Badge, CheckBox, OutlineButton } from "components.slint";
+import { LegendEntry } from "scan_page.slint";
 
-// One rectangle of the treemap. x/y/w/h are fractions (0..1) of the map area,
-// so the map rescales by itself when the window changes size.
-export struct Tile {
-    x: float,
-    y: float,
-    w: float,
-    h: float,
+// One folder line of the tree table (dirs only, like WizTree's tree).
+export struct TreeRow {
+    indent: int,
+    expandable: bool,
+    expanded: bool,
     name: string,
-    size: string,
-    color: color,
-    can-open: bool,
+    pct: string,
+    size: string,      // apparent size
+    alloc: string,     // allocated on disk
+    files: string,
+    folders: string,
+    marked: bool,      // ticked for purge
+    biggest: string,   // name of the biggest thing inside
+    selected: bool,
 }
 
-// One line of the folder list on the right.
-export struct DirRow {
-    name: string,
-    size: string,
-    percent: float,
-    color: color,
-    can-open: bool,
+// A text label drawn over the treemap (only for blocks big enough).
+export struct TmLabel {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    title: string,
+    sub: string,
+    header: bool,      // a top-level folder's header strip
 }
 
-component TreeMap inherits Rectangle {
-    in property <[Tile]> tiles;
-    callback open(int);
-    border-radius: 6px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: #0b0b0e;
-    clip: true;
-    for t[i] in tiles: Rectangle {
-        x: 4px + t.x * (root.width - 8px);
-        y: 4px + t.y * (root.height - 8px);
-        width: max(0px, t.w * (root.width - 8px) - 2px);
-        height: max(0px, t.h * (root.height - 8px) - 2px);
-        border-radius: 3px;
-        background: touch.has-hover && t.can-open ? t.color.brighter(25%) : t.color;
-        clip: true;
-        // Only label tiles big enough to read.
-        if self.width > 70px && self.height > 34px: VerticalLayout {
-            padding: 8px;
-            spacing: 2px;
-            alignment: start;
-            Text {
-                text: t.name;
-                color: #0b0b0e;
-                font-size: 14px;
-                font-weight: 700;
-                overflow: elide;
-            }
-            Text {
-                text: t.size;
-                color: #0b0b0ecc;
-                font-family: Theme.mono;
-                font-size: 12px;
-                overflow: elide;
-            }
-        }
-        touch := TouchArea {
-            mouse-cursor: t.can-open ? pointer : default;
-            clicked => { if t.can-open { root.open(i); } }
-        }
-    }
+// Column widths shared by the header and the rows.
+global TCols {
+    out property <length> pct: 90px;
+    out property <length> size: 110px;
+    out property <length> alloc: 110px;
+    out property <length> files: 110px;
+    out property <length> folders: 100px;
+    out property <length> check: 40px;
+    out property <length> biggest: 260px;
 }
 
-component DirLine inherits Rectangle {
-    in property <DirRow> data;
-    callback open();
-    height: 58px;
-    background: touch.has-hover && data.can-open ? Theme.panel-2 : transparent;
-    border-radius: 4px;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 14px;
-        spacing: 12px;
-        Rectangle {
-            width: 10px;
-            height: 10px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 2px;
-            background: data.color;
-        }
-        VerticalLayout {
-            alignment: center;
-            spacing: 6px;
-            horizontal-stretch: 1;
-            Text {
-                text: data.name;
-                color: Theme.text;
-                font-size: 15px;
-                overflow: elide;
-            }
-            Rectangle {
-                height: 3px;
-                border-radius: 1.5px;
-                background: Theme.track;
-                Rectangle {
-                    x: 0;
-                    width: parent.width * data.percent;
-                    border-radius: 1.5px;
-                    background: data.color;
-                }
-            }
-        }
-        Text {
-            text: data.size;
-            width: 86px;
-            color: Theme.text-dim;
-            font-family: Theme.mono;
-            font-size: 14px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-    }
+component TreeLine inherits Rectangle {
+    in property <TreeRow> data;
+    callback toggle-open();
+    callback pick();
+    callback zoom();
+    callback mark();
+    height: 34px;
+    background: data.selected ? #22222b : touch.has-hover ? #15151b : transparent;
     touch := TouchArea {
-        mouse-cursor: data.can-open ? pointer : default;
-        clicked => { if data.can-open { root.open(); } }
+        clicked => { root.pick(); }
+        double-clicked => { root.zoom(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        // Name column: indent, triangle, folder glyph, name, dotted leader
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            spacing: 6px;
+            Rectangle { width: data.indent * 22px; }
+            Rectangle {
+                width: 16px;
+                if data.expandable: Text {
+                    text: data.expanded ? "▼" : "▶";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.toggle-open(); } }
+            }
+            Path {
+                width: 18px;
+                height: 18px;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                fill: #3b82c4;
+                stroke: transparent;
+                commands: "M2 6 Q2 4 4 4 H9 L11 6 H20 Q22 6 22 8 V18 Q22 20 20 20 H4 Q2 20 2 18 Z";
+            }
+            Text { text: data.name; color: Theme.text; font-size: 15px; vertical-alignment: center; overflow: elide; }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: " · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ·";
+                color: #3a3a44;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: clip;
+            }
+        }
+        Text { width: TCols.pct; text: data.pct; color: Theme.text; font-family: Theme.mono; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+        Text { width: TCols.size; text: data.size; color: Theme.text; font-family: Theme.mono; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+        Text { width: TCols.alloc; text: data.alloc; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+        Text { width: TCols.files; text: data.files; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+        Text { width: TCols.folders; text: data.folders; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+        Rectangle {
+            width: TCols.check;
+            if data.indent > 0: CheckBox { width: 20px; height: 20px; checked: data.marked; toggled => { root.mark(); } }
+        }
+        Text { width: TCols.biggest; text: data.biggest; color: Theme.text-dim; font-size: 14px; vertical-alignment: center; overflow: elide; }
     }
 }
 
 export component VisualizerPage inherits Rectangle {
     in property <bool> scanned;
-    in property <string> folder-name;
-    in property <string> folder-path;
-    in property <string> folder-size;
+    in property <string> headline;
+    in property <string> status;
+    in property <string> breadcrumb;
     in property <bool> can-go-up;
-    in property <[Tile]> tiles;
-    in property <[DirRow]> dirs;
-    callback open-child(int);
+    // tree table
+    in property <[TreeRow]> rows;
+    in-out property <length> tree-scroll;
+    // treemap
+    in property <image> map;
+    in property <[TmLabel]> labels;
+    in property <bool> sel-show;
+    in property <length> sel-x;
+    in property <length> sel-y;
+    in property <length> sel-w;
+    in property <length> sel-h;
+    in property <string> sel-text;
+    in property <bool> sel-marked;
+    in property <bool> sel-is-dir;
+    in property <string> tip;
+    in property <[LegendEntry]> legend;
     callback go-up();
-    callback reveal-folder();
     callback go-scan();
+    callback row-open(int);
+    callback row-pick(int);
+    callback row-zoom(int);
+    callback row-mark(int);
+    callback map-resized(length, length);
+    callback map-hover(length, length);
+    callback map-click(length, length);
+    callback map-double(length, length);
+    callback sel-reveal();
+    callback sel-mark();
+    callback sel-zoom();
 
     if !root.scanned: VerticalLayout {
         alignment: center;
         spacing: 14px;
         MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 16px; horizontal-alignment: center; }
-        Text {
-            text: "Scan first, then explore every folder";
-            color: Theme.text;
-            font-size: 34px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
+        Text { text: "Scan first, then explore every file"; color: Theme.text; font-size: 34px; font-weight: 700; horizontal-alignment: center; }
         HorizontalLayout {
             alignment: center;
-            OutlineButton {
-                text: "GO TO SCAN";
-                fg: Theme.accent;
-                stroke: Theme.accent;
-                clicked => { root.go-scan(); }
-            }
+            OutlineButton { text: "GO TO SCAN"; fg: Theme.accent; stroke: Theme.accent; clicked => { root.go-scan(); } }
         }
     }
 
     if root.scanned: VerticalLayout {
-        padding-left: 48px;
-        padding-right: 48px;
-        padding-top: 34px;
-        padding-bottom: 30px;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-top: 26px;
+        padding-bottom: 128px; // legend + purge bar live below
         spacing: 0px;
 
-        MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 16px; }
-
+        MonoText { text: "DRIVE VISUALIZER // WIZTREE-STYLE TREEMAP & TREE VIEW"; font-size: 15px; }
         HorizontalLayout {
-            padding-top: 6px;
-            padding-bottom: 6px;
-            spacing: 22px;
-            Text {
-                text: root.folder-name;
-                color: Theme.text;
-                font-size: 52px;
-                font-weight: 800;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            Badge { y: (parent.height - self.height) / 2; text: root.folder-size; }
-            Rectangle { horizontal-stretch: 1; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 12px;
-                OutlineButton {
-                    y: (parent.height - self.height) / 2;
-                    text: "↑ UP";
-                    fg: root.can-go-up ? Theme.text-dim : Theme.border-strong;
-                    clicked => { if root.can-go-up { root.go-up(); } }
-                }
-                OutlineButton {
-                    y: (parent.height - self.height) / 2;
-                    text: "SHOW IN FINDER";
-                    clicked => { root.reveal-folder(); }
-                }
-            }
-        }
-
-        Text {
-            text: root.folder-path;
-            color: Theme.muted;
-            font-family: Theme.mono;
-            font-size: 15px;
-            overflow: elide;
-        }
-
-        HorizontalLayout {
-            padding-top: 20px;
-            spacing: 22px;
-            vertical-stretch: 1;
-            TreeMap {
+            padding-top: 4px;
+            padding-bottom: 14px;
+            spacing: 16px;
+            Text { text: root.headline; color: Theme.text; font-size: 52px; font-weight: 800; vertical-alignment: center; }
+            Text { text: "CLUTTER FOUND"; color: Theme.text; font-family: Theme.mono; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+            Badge { y: (parent.height - self.height) / 2; text: "[ VISUALIZER ACTIVE ]"; fg: #3fd4c4; bg: #0f2628; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
                 horizontal-stretch: 1;
-                tiles: root.tiles;
-                open(i) => { root.open-child(i); }
+                min-width: 0px;
+                Text { text: root.status; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; overflow: elide; }
+                Text { text: "Breadcrumb: " + root.breadcrumb; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; overflow: elide; }
+            }
+            OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: "↑ UP";
+                fg: root.can-go-up ? Theme.text-dim : Theme.border-strong;
+                clicked => { if root.can-go-up { root.go-up(); } }
             }
             Rectangle {
-                width: 400px;
+                y: (parent.height - self.height) / 2;
+                height: 36px;
+                width: view-label.preferred-width + 28px;
                 border-radius: 6px;
                 border-width: 1px;
-                border-color: Theme.border;
-                background: Theme.panel;
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 6px;
-                    MonoText { text: "  LARGEST FOLDERS — CLICK TO OPEN"; font-size: 12px; height: 28px; vertical-alignment: center; }
-                    ListView {
-                        for d[i] in root.dirs: DirLine {
-                            data: d;
-                            open => { root.open-child(i); }
-                        }
+                border-color: Theme.border-strong;
+                view-label := Text { text: "Sort: Size ↓  •  View: Treemap + Tree"; color: Theme.text-dim; font-size: 14px; }
+            }
+        }
+
+        // ---- Tree table
+        Rectangle {
+            vertical-stretch: 4;
+            min-height: 170px;
+            preferred-height: 0px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: #0d0d11;
+            clip: true;
+            VerticalLayout {
+                Rectangle {
+                    height: 36px;
+                    background: #121217;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text { text: "Folder Name"; color: Theme.text-dim; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                        Text { width: TCols.pct; text: "% of Drive"; color: Theme.text-dim; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: TCols.size; text: "Size"; color: Theme.text-dim; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: TCols.alloc; text: "Allocated"; color: Theme.text-dim; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: TCols.files; text: "Files"; color: Theme.text-dim; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: TCols.folders; text: "Folders"; color: Theme.text-dim; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: TCols.check + TCols.biggest + 10px; text: "Action"; color: Theme.text-dim; font-size: 14px; vertical-alignment: center; }
+                    }
+                }
+                ListView {
+                    content-y <=> root.tree-scroll;
+                    for r[i] in root.rows: TreeLine {
+                        data: r;
+                        toggle-open => { root.row-open(i); }
+                        pick => { root.row-pick(i); }
+                        zoom => { root.row-zoom(i); }
+                        mark => { root.row-mark(i); }
                     }
                 }
             }
+        }
+
+        // ---- Selected item bar
+        Rectangle {
+            height: 50px;
+            HorizontalLayout {
+                padding-top: 8px;
+                padding-bottom: 6px;
+                spacing: 10px;
+                Text {
+                    text: root.sel-show ? root.sel-text : "Click any block to select it • double-click a folder to zoom in";
+                    color: root.sel-show ? Theme.text : Theme.muted;
+                    font-family: Theme.mono;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                if root.sel-show: OutlineButton { text: "SHOW IN FINDER"; clicked => { root.sel-reveal(); } }
+                if root.sel-show && root.sel-is-dir: OutlineButton { text: "ZOOM IN"; clicked => { root.sel-zoom(); } }
+                if root.sel-show: OutlineButton {
+                    text: root.sel-marked ? "✓ MARKED FOR PURGE" : "MARK FOR PURGE";
+                    fg: root.sel-marked ? Theme.danger : Theme.text-dim;
+                    stroke: root.sel-marked ? #5a1f2b : Theme.border-strong;
+                    fill: root.sel-marked ? Theme.danger-bg : transparent;
+                    clicked => { root.sel-mark(); }
+                }
+            }
+        }
+
+        // ---- Treemap (painted by Rust) with Slint overlays on top
+        map-area := Rectangle {
+            vertical-stretch: 5;
+            min-height: 200px;
+            preferred-height: 0px;
+            border-radius: 8px;
+            clip: true;
+            background: #0a0a0d;
+            changed width => { root.map-resized(self.width, self.height); }
+            changed height => { root.map-resized(self.width, self.height); }
+            init => { root.map-resized(self.width, self.height); }
+
+            Image { source: root.map; x: 0; y: 0; width: parent.width; height: parent.height; image-fit: fill; }
+
+            for l in root.labels: Rectangle {
+                x: l.x;
+                y: l.y;
+                width: l.w;
+                height: l.h;
+                VerticalLayout {
+                    padding-left: l.header ? 8px : 6px;
+                    padding-right: 6px;
+                    padding-top: l.header ? 3px : 4px;
+                    alignment: start;
+                    HorizontalLayout {
+                        Text { text: l.title; color: l.header ? Theme.text : #0b0b0e; font-size: l.header ? 13px : 12px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+                        if l.header: Text { text: l.sub; color: Theme.text-dim; font-size: 12px; }
+                    }
+                    if !l.header: Text { text: l.sub; color: #0b0b0ecc; font-size: 11px; overflow: elide; }
+                }
+            }
+
+            if root.sel-show: Rectangle {
+                x: root.sel-x - 1px;
+                y: root.sel-y - 1px;
+                width: root.sel-w + 2px;
+                height: root.sel-h + 2px;
+                border-width: 2px;
+                border-color: #ffffff;
+                border-radius: 2px;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: #ffffff80;
+            }
+
+            touch := TouchArea {
+                moved => { root.map-hover(self.mouse-x, self.mouse-y); }
+                clicked => { root.map-click(self.mouse-x, self.mouse-y); }
+                double-clicked => { root.map-double(self.mouse-x, self.mouse-y); }
+                changed has-hover => { if !self.has-hover { root.map-hover(-1px, -1px); } }
+            }
+
+            // Floating tooltip next to the pointer
+            if root.tip != "" && touch.has-hover: Rectangle {
+                x: min(parent.width - self.width - 8px, touch.mouse-x + 16px);
+                y: touch.mouse-y > parent.height - 70px ? touch.mouse-y - self.height - 12px : touch.mouse-y + 18px;
+                width: min(parent.width - 16px, tip-text.preferred-width + 28px);
+                height: tip-text.preferred-height + 18px;
+                border-radius: 8px;
+                background: #15151bf2;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #000000b0;
+                tip-text := Text { x: 14px; width: parent.width - 28px; text: root.tip; color: Theme.text; font-family: Theme.mono; font-size: 13px; wrap: word-wrap; }
+            }
+        }
+    }
+
+    // Colour legend, bottom-left (the purge bar sits bottom-right)
+    if root.scanned: GridLayout {
+        x: 40px;
+        y: root.height - 104px;
+        width: self.preferred-width;
+        spacing-horizontal: 26px;
+        spacing-vertical: 8px;
+        for e[i] in root.legend: HorizontalLayout {
+            row: i / 3;
+            col: mod(i, 3);
+            spacing: 8px;
+            Rectangle { width: 11px; height: 11px; y: (parent.height - self.height) / 2; border-radius: 2px; background: e.color; }
+            Text { text: e.label; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+            Text { text: e.value; color: Theme.text-dim; font-family: Theme.mono; font-size: 12px; vertical-alignment: center; }
         }
     }
 }

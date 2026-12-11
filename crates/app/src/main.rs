@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod state;
+mod viz;
 
 use maxsweep_core::dupes::{find_duplicates, DupGroup, DupProgress};
 use maxsweep_core::junk::JunkGroup;
@@ -278,7 +279,9 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_sweep(move || {
             let ui = ui_weak.unwrap();
             let mut st = state.borrow_mut();
-            let picked: Vec<(PathBuf, u64, Category)> = if ui.get_active_tab() == 2 {
+            let picked: Vec<(PathBuf, u64, Category)> = if ui.get_active_tab() == 1 {
+                viz::marked_targets(&st)
+            } else if ui.get_active_tab() == 2 {
                 st.large.iter().filter(|e| e.selected).map(|e| (e.path.clone(), e.size, e.category)).collect()
             } else {
                 st.items.iter().filter(|e| e.selected).map(|e| (e.item.path.clone(), e.item.size, e.item.category)).collect()
@@ -370,38 +373,50 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Visualizer: open a folder tile, go up, reveal in Finder
+    // Visualizer: tree table + WizTree-style map
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
-        ui.on_viz_open(move |i| {
-            let ui = ui_weak.unwrap();
-            let mut st = state.borrow_mut();
-            if let Some(Some(child)) = st.viz_targets.get(i as usize).copied() {
-                st.viz_path.push(child);
-                show_viz(&ui, &mut st);
+        let debounce = Rc::new(Timer::default());
+        ui.on_vz_map_resized(move |w, h| {
+            if !viz::resized(&mut state.borrow_mut(), w, h) {
+                return;
             }
+            let ui_weak = ui_weak.clone();
+            let state = state.clone();
+            debounce.start(TimerMode::SingleShot, Duration::from_millis(90), move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    viz::redraw(&ui, &mut state.borrow_mut());
+                }
+            });
         });
     }
-    {
-        let ui_weak = ui.as_weak();
-        let state = state.clone();
-        ui.on_viz_up(move || {
-            let ui = ui_weak.unwrap();
-            let mut st = state.borrow_mut();
-            if st.viz_path.pop().is_some() {
-                show_viz(&ui, &mut st);
-            }
-        });
+    macro_rules! viz_handler {
+        ($setter:ident, |$ui:ident, $st:ident $(, $arg:ident)*| $body:expr) => {{
+            let ui_weak = ui.as_weak();
+            let state = state.clone();
+            ui.$setter(move |$($arg),*| {
+                let $ui = ui_weak.unwrap();
+                let $st = &mut *state.borrow_mut();
+                $body;
+            });
+        }};
     }
-    {
-        let state = state.clone();
-        ui.on_viz_reveal(move || {
-            if let Some((_, path)) = state.borrow().viz_node() {
-                reveal(&path);
-            }
-        });
-    }
+    viz_handler!(on_vz_map_hover, |ui, st, x, y| viz::hover(&ui, st, x, y));
+    viz_handler!(on_vz_map_click, |ui, st, x, y| viz::click(&ui, st, x, y));
+    viz_handler!(on_vz_map_double, |ui, st, x, y| viz::double(&ui, st, x, y));
+    viz_handler!(on_vz_up, |ui, st| viz::up(&ui, st));
+    viz_handler!(on_vz_row_open, |ui, st, i| viz::row_open(&ui, st, i as usize));
+    viz_handler!(on_vz_row_pick, |ui, st, i| viz::row_pick(&ui, st, i as usize));
+    viz_handler!(on_vz_row_zoom, |ui, st, i| viz::row_zoom(&ui, st, i as usize));
+    viz_handler!(on_vz_row_mark, |ui, st, i| viz::row_mark(&ui, st, i as usize));
+    viz_handler!(on_vz_sel_mark, |ui, st| viz::sel_mark(&ui, st));
+    viz_handler!(on_vz_sel_reveal, |_ui, st| viz::sel_reveal(st));
+    viz_handler!(on_vz_sel_zoom, |ui, st| {
+        if let Some(sel) = st.viz.selected.clone() {
+            viz::zoom_to(&ui, st, sel.dirs);
+        }
+    });
 
     // Large Files: filter chips, select rows, reveal in Finder
     {
@@ -626,6 +641,19 @@ mod devshot {
                 eprintln!("MaxSweep: demo purge refused outside maxsweep-playground");
             }
         }
+        // MAXSWEEP_DEMO_CLICK=x,y simulates a click on the Visualizer map (selection only).
+        if let Some(pt) = std::env::var("MAXSWEEP_DEMO_CLICK").ok() {
+            let v: Vec<f32> = pt.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            if v.len() == 2 {
+                // after the map has been laid out (it redraws ~90 ms after the tab opens)
+                let ui_weak = ui.as_weak();
+                Timer::single_shot(Duration::from_millis(500), move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.invoke_vz_map_click(v[0], v[1]);
+                    }
+                });
+            }
+        }
         // MAXSWEEP_DEMO_CONFIRM=1 opens the "delete for good" dialog (never answers it).
         if std::env::var_os("MAXSWEEP_DEMO_CONFIRM").is_some() {
             ui.set_sw_mode(1);
@@ -729,7 +757,7 @@ fn show_result(ui: &AppWindow, st: &mut AppState, r: ScanResult, dups: &[DupGrou
     st.load_large(&r.items, dups);
     st.load_junk(maxsweep_core::junk::find_junk(&r, &dirs_home()));
     st.load(r, LIST_LIMIT);
-    show_viz(ui, st);
+    viz::refresh_after_scan(ui, st);
     show_large(ui, st);
     show_sweep(ui, st);
     ui.set_sort_label(st.sort.label().into());
@@ -894,88 +922,6 @@ fn set_map(ui: &AppWindow, cats: Option<&[u64; Category::ALL.len()]>, stage: Map
     }
     ui.set_legend_top(ModelRc::new(VecModel::from(top)));
     ui.set_legend_bottom(ModelRc::new(VecModel::from(bottom)));
-}
-
-// ---------------------------------------------------------------- Visualizer
-
-const VIZ_MAX_TILES: usize = 40;
-
-const VIZ_PALETTE: [(u8, u8, u8); 8] = [
-    (0x3e, 0xc6, 0xe0), // cyan
-    (0xf2, 0xc9, 0x4c), // yellow
-    (0xff, 0x3f, 0xd8), // magenta
-    (0x5e, 0xd3, 0x9a), // green
-    (0xff, 0x8a, 0x4c), // orange
-    (0x9b, 0x7b, 0xff), // violet
-    (0x5b, 0x8c, 0xff), // blue
-    (0xff, 0x5a, 0x6e), // red
-];
-
-/// Fill the Visualizer tab with the folder at `st.viz_path`.
-fn show_viz(ui: &AppWindow, st: &mut AppState) {
-    let Some((node, path)) = st.viz_node() else { return };
-    let grey = Color::from_rgb_u8(0x8a, 0x8a, 0x95);
-
-    // Biggest sub-folders get their own tile; the rest are grouped.
-    let mut entries: Vec<(String, u64, Color, Option<usize>)> = Vec::new();
-    for (i, c) in node.children.iter().take(VIZ_MAX_TILES).enumerate() {
-        if c.size == 0 {
-            continue;
-        }
-        let (r, g, b) = VIZ_PALETTE[i % VIZ_PALETTE.len()];
-        // Folders with sub-folders can be opened; leaves are shown but not entered.
-        let open = if c.children.is_empty() { None } else { Some(i) };
-        entries.push((c.name.to_string(), c.size, Color::from_rgb_u8(r, g, b), open));
-    }
-    let rest: u64 = node.children.iter().skip(VIZ_MAX_TILES).map(|c| c.size).sum();
-    if rest > 0 {
-        let n = node.children.len() - VIZ_MAX_TILES;
-        entries.push((format!("{n} smaller folders"), rest, grey, None));
-    }
-    let in_dirs: u64 = node.children.iter().map(|c| c.size).sum();
-    let loose = node.size.saturating_sub(in_dirs);
-    if loose > 0 {
-        entries.push(("Files in this folder".into(), loose, grey, None));
-    }
-    entries.sort_by(|a, b| b.1.cmp(&a.1));
-
-    let sizes: Vec<u64> = entries.iter().map(|e| e.1).collect();
-    let rects = maxsweep_core::treemap::squarify(&sizes, 1.0, 1.0);
-    let total = node.size.max(1) as f32;
-
-    let tiles: Vec<Tile> = entries
-        .iter()
-        .zip(&rects)
-        .map(|(e, r)| Tile {
-            x: r.x as f32,
-            y: r.y as f32,
-            w: r.w as f32,
-            h: r.h as f32,
-            name: e.0.clone().into(),
-            size: format::size(e.1).into(),
-            color: e.2,
-            can_open: e.3.is_some(),
-        })
-        .collect();
-    let dirs: Vec<DirRow> = entries
-        .iter()
-        .map(|e| DirRow {
-            name: e.0.clone().into(),
-            size: format::size(e.1).into(),
-            percent: e.1 as f32 / total,
-            color: e.2,
-            can_open: e.3.is_some(),
-        })
-        .collect();
-
-    let name = if st.viz_path.is_empty() { volume_name() } else { node.name.to_string() };
-    ui.set_viz_name(name.into());
-    ui.set_viz_size(format!("[ {} ]", format::size(node.size)).into());
-    ui.set_viz_path(format::tilde(&path).into());
-    ui.set_viz_can_up(!st.viz_path.is_empty());
-    ui.set_viz_tiles(ModelRc::new(VecModel::from(tiles)));
-    ui.set_viz_dirs(ModelRc::new(VecModel::from(dirs)));
-    st.viz_targets = entries.iter().map(|e| e.3).collect();
 }
 
 // ---------------------------------------------------------------- Large Files
@@ -1198,6 +1144,7 @@ fn finish_purge(
     show_large(ui, st);
     show_sweep(ui, st);
     show_apps(ui, st);
+    viz::after_purge(ui, st);
 
     let n = r.removed.len();
     let mut msg = match job.mode {
