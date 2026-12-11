@@ -12,7 +12,7 @@ symlinks = {"Applications": "/Applications"}
 icon = "dist/MaxSweep.app/Contents/Resources/AppIcon.icns"  # the mounted volume's icon
 
 background = "assets/dmg-background.tiff"  # 1x + 2x, made by make-dmg.sh
-window_rect = ((200, 160), (660, 420))      # exactly the 1x background size
+window_rect = ((200, 160), (660, 448))      # 420 pt of content (the background) + 28 pt title bar
 default_view = "icon-view"
 show_status_bar = False
 show_tab_view = False
