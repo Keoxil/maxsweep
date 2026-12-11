@@ -177,9 +177,10 @@ fn make_labels(view: &Node, items: &[tmap::Item], scale: f32, total: u64) -> Vec
         match it.kind {
             Kind::Group if w >= 50.0 => {
                 let pct = it.size as f64 * 100.0 / total as f64;
+                let title = if it.r == Ref::None { format!("{} more", format::count(it.n as u64)) } else { card_title(view, items, i) };
                 out.push(TmLabel {
                     x, y, w, h: st.header / scale,
-                    title: card_title(view, items, i).into(),
+                    title: title.into(),
                     sub: format!("~{pct:.1}%").into(),
                     kind: 1,
                 });
@@ -302,18 +303,20 @@ pub fn hover(ui: &AppWindow, st: &AppState, x: f32, y: f32) {
 pub fn show_tree(ui: &AppWindow, st: &mut AppState) {
     let Some(r) = st.last.as_ref() else { return };
     let total = drive_total(st) as f64;
-    let mut rows = Vec::new();
-    let mut paths = Vec::new();
     let root_name = if r.root_path == std::path::Path::new("/") {
         "Macintosh HD (Root)".to_string()
     } else {
         format!("{} (Root)", format::tilde(&r.root_path))
     };
-    fn walk(
-        n: &Node, name: &str, dirs: Vec<u32>, depth: i32, v: &Viz, base: &std::path::Path,
-        total: f64, rows: &mut Vec<TreeRow>, paths: &mut Vec<Vec<u32>>,
-    ) {
-        let open = v.expanded.contains(&dirs);
+    /// What every level of the walk needs; kept together to keep `walk` readable.
+    struct Ctx<'a> {
+        v: &'a Viz,
+        total: f64,
+        rows: Vec<TreeRow>,
+        paths: Vec<Vec<u32>>,
+    }
+    fn walk(n: &Node, name: &str, dirs: Vec<u32>, depth: i32, base: &std::path::Path, cx: &mut Ctx) {
+        let open = cx.v.expanded.contains(&dirs);
         let biggest = match (n.children.first(), n.leaves.first()) {
             (Some(d), Some(f)) if f.size > d.size => f.name.to_string(),
             (Some(d), _) => d.name.to_string(),
@@ -324,32 +327,33 @@ pub fn show_tree(ui: &AppWindow, st: &mut AppState) {
         if depth > 0 {
             path.push(name);
         }
-        rows.push(TreeRow {
+        cx.rows.push(TreeRow {
             indent: depth,
             expandable: !n.children.is_empty(),
             expanded: open,
             name: name.into(),
-            pct: format!("{:.1}%", n.size as f64 * 100.0 / total).into(),
+            pct: format!("{:.1}%", n.size as f64 * 100.0 / cx.total).into(),
             size: format::size(n.logical).into(),
             alloc: format::size(n.size).into(),
             files: format::count(n.files).into(),
             folders: format::count(n.dirs).into(),
-            marked: v.marked.contains_key(&path),
+            marked: cx.v.marked.contains_key(&path),
             biggest: biggest.into(),
             // a selected file highlights the folder it lives in
-            selected: v.selected.as_ref().map_or(false, |s| s.dirs == dirs),
+            selected: cx.v.selected.as_ref().is_some_and(|s| s.dirs == dirs),
         });
-        paths.push(dirs.clone());
+        cx.paths.push(dirs.clone());
         if open {
             for (i, c) in n.children.iter().enumerate().take(400) {
                 let mut d = dirs.clone();
                 d.push(i as u32);
-                walk(c, &c.name, d, depth + 1, v, &path, total, rows, paths);
+                walk(c, &c.name, d, depth + 1, &path, cx);
             }
         }
     }
-    let v = &st.viz;
-    walk(&r.root, &root_name, Vec::new(), 0, v, &r.root_path, total, &mut rows, &mut paths);
+    let mut cx = Ctx { v: &st.viz, total, rows: Vec::new(), paths: Vec::new() };
+    walk(&r.root, &root_name, Vec::new(), 0, &r.root_path, &mut cx);
+    let (rows, paths) = (cx.rows, cx.paths);
     ui.set_vz_rows(ModelRc::new(VecModel::from(rows)));
     st.viz.rows = paths;
 }
@@ -423,7 +427,7 @@ pub fn double(ui: &AppWindow, st: &mut AppState, x: f32, y: f32) {
 }
 
 pub fn zoom_to(ui: &AppWindow, st: &mut AppState, dirs: Vec<u32>) {
-    let ok = st.last.as_ref().and_then(|r| node_at(&r.root, &dirs)).map_or(false, |n| !n.children.is_empty() || !n.leaves.is_empty());
+    let ok = st.last.as_ref().and_then(|r| node_at(&r.root, &dirs)).is_some_and(|n| !n.children.is_empty() || !n.leaves.is_empty());
     if ok {
         st.viz.view = dirs;
         show_header(ui, st);
@@ -464,7 +468,7 @@ pub fn row_zoom(ui: &AppWindow, st: &mut AppState, row: usize) {
 /// Tick/untick something for purge.
 pub fn toggle_mark(ui: &AppWindow, st: &mut AppState, sel: &Sel) {
     let Some((path, size, _, cat, _)) = describe(st, sel) else { return };
-    if path == std::path::Path::new("/") || st.last.as_ref().map_or(false, |r| r.root_path == path) {
+    if path == std::path::Path::new("/") || st.last.as_ref().is_some_and(|r| r.root_path == path) {
         return; // never offer the whole drive
     }
     if st.viz.marked.remove(&path).is_none() {
@@ -504,6 +508,9 @@ pub fn after_purge(ui: &AppWindow, st: &mut AppState) {
         st.viz.view.clear();
     }
     st.viz.selected = None;
+    // Folder indices shifted when things were removed: only the root stays open.
+    st.viz.expanded.clear();
+    st.viz.expanded.insert(Vec::new());
     st.viz.marked.retain(|p, _| p.exists());
     show_header(ui, st);
     show_tree(ui, st);

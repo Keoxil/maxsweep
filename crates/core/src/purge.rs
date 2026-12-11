@@ -52,7 +52,8 @@ const HOME_NEVER: &[&str] = &[
 ];
 
 /// Outside your home, only these trees may be touched at all.
-const SYSTEM_ALLOWED: &[&str] = &["/Library/Caches", "/Library/Logs", "/private/var/log", "/Applications"];
+const SYSTEM_ALLOWED: &[&str] =
+    &["/Library/Caches", "/Library/Logs", "/private/var/log", "/Applications", "/Users/Deleted Users"];
 
 /// Why `path` can't be removed, or None if it may be.
 pub fn protected(path: &Path, home: &Path, contents_only: bool) -> Option<&'static str> {
@@ -71,8 +72,13 @@ pub fn protected(path: &Path, home: &Path, contents_only: bool) -> Option<&'stat
         }
         return None;
     }
-    if path.starts_with("/System") || path.starts_with("/usr") || path.starts_with("/bin") {
+    if ["/System", "/usr", "/bin", "/sbin", "/Library/Apple", "/private/var/db"].iter().any(|p| path.starts_with(p)) {
         return Some("protected by macOS");
+    }
+    if let Some(app) = own_bundle() {
+        if path.starts_with(&app) || app.starts_with(path) {
+            return Some("MaxSweep itself");
+        }
     }
     if SYSTEM_ALLOWED.iter().any(|p| path.starts_with(p)) {
         return None;
@@ -85,9 +91,30 @@ pub fn protected(path: &Path, home: &Path, contents_only: bool) -> Option<&'stat
 pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
     let mut report = Report::default();
     let trash_dir = home.join(".Trash");
-    for t in targets {
+    let real_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    for t in drop_nested(targets) {
         if let Some(why) = protected(&t.path, home, t.contents_only) {
             report.skipped.push((t.path.clone(), why));
+            continue;
+        }
+        // Re-check right before removing, on the real path: a folder on the way
+        // could be a link pointing somewhere else (a protected place, another disk).
+        match real_path(&t.path) {
+            Some(real) if real != t.path => {
+                if let Some(why) = protected(&real, &real_home, t.contents_only) {
+                    report.skipped.push((t.path.clone(), why));
+                    continue;
+                }
+            }
+            Some(_) => {}
+            None => {
+                report.failed.push((t.path.clone(), "no longer exists".into()));
+                continue;
+            }
+        }
+        // A folder we empty must be a real folder, never a link to one.
+        if t.contents_only && !fs::symlink_metadata(&t.path).map(|m| m.is_dir()).unwrap_or(false) {
+            report.skipped.push((t.path.clone(), "not a plain folder (link?)"));
             continue;
         }
         if mode == Mode::Trash && t.path.starts_with(&trash_dir) {
@@ -125,6 +152,32 @@ pub fn purge(targets: &[Target], mode: Mode, home: &Path) -> Report {
     report
 }
 
+/// Targets inside another target are already covered by it: keep only the outer one.
+fn drop_nested(targets: &[Target]) -> Vec<&Target> {
+    targets
+        .iter()
+        .filter(|t| {
+            !targets.iter().any(|o| !o.contents_only && o.path != t.path && t.path.starts_with(&o.path))
+        })
+        .collect()
+}
+
+/// The path with every link on the way resolved (the item itself is not followed).
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let name = path.file_name()?;
+    fs::symlink_metadata(path).ok()?;
+    Some(fs::canonicalize(parent).ok()?.join(name))
+}
+
+/// The MaxSweep.app this binary runs from, if any.
+fn own_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+}
+
+/// Remove one thing. Links are removed themselves, never followed; folders are
+/// removed with std's remove_dir_all, which does not follow links inside them.
 fn remove_one(path: &Path, mode: Mode) -> Result<(), String> {
     match mode {
         Mode::Trash => to_trash(path),
@@ -214,5 +267,85 @@ mod trash_test {
         let r = purge(&[Target { path: f.clone(), contents_only: false, size: 1, keep: vec![] }], Mode::Trash, &home);
         assert!(r.failed.is_empty(), "{:?}", r.failed);
         assert!(!f.exists());
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn home() -> PathBuf {
+        let h = std::env::temp_dir().join(format!("maxsweep-guard-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    #[test]
+    fn never_empties_a_linked_folder() {
+        let h = home();
+        let outside = h.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("precious.txt"), b"keep").unwrap();
+        fs::create_dir_all(h.join("Library")).unwrap();
+        std::os::unix::fs::symlink(&outside, h.join("Library/Caches")).unwrap();
+        let t = Target { path: h.join("Library/Caches"), contents_only: true, size: 4, keep: vec![] };
+        let r = purge(&[t], Mode::Permanent, &h);
+        assert!(outside.join("precious.txt").exists(), "the link's target must survive");
+        assert_eq!(r.freed, 0);
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_link_is_removed_not_followed() {
+        let h = home();
+        let real = h.join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("a.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&real, h.join("link")).unwrap();
+        let t = Target { path: h.join("link"), contents_only: false, size: 1, keep: vec![] };
+        purge(&[t], Mode::Permanent, &h);
+        assert!(!h.join("link").exists());
+        assert!(real.join("a.txt").exists(), "only the link goes, not what it points to");
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_linked_parent_pointing_outside_home_is_refused() {
+        let h = home();
+        let elsewhere = std::env::temp_dir().join(format!("maxsweep-elsewhere-{}", std::process::id()));
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("f.bin"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, h.join("door")).unwrap();
+        let t = Target { path: h.join("door/f.bin"), contents_only: false, size: 4, keep: vec![] };
+        let r = purge(&[t], Mode::Permanent, &h);
+        assert!(elsewhere.join("f.bin").exists(), "files reached through a link outside home stay");
+        assert_eq!(r.skipped.len(), 1);
+        fs::remove_dir_all(&h).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    fn nested_targets_count_once() {
+        let h = home();
+        fs::create_dir_all(h.join("proj/sub")).unwrap();
+        fs::write(h.join("proj/sub/x"), b"1").unwrap();
+        let ts = vec![
+            Target { path: h.join("proj"), contents_only: false, size: 10, keep: vec![] },
+            Target { path: h.join("proj/sub"), contents_only: false, size: 4, keep: vec![] },
+        ];
+        let r = purge(&ts, Mode::Permanent, &h);
+        assert_eq!(r.freed, 10);
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn empty_and_relative_paths_are_refused() {
+        let h = Path::new("/Users/me");
+        assert!(protected(Path::new(""), h, false).is_some());
+        assert!(protected(Path::new("Documents/x"), h, false).is_some());
+        assert!(protected(Path::new("/Library/Apple/x"), h, false).is_some());
+        assert!(protected(Path::new("/Users/Deleted Users/old"), h, false).is_none());
     }
 }

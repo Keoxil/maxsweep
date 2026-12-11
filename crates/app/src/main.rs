@@ -23,6 +23,16 @@ const MAP_COLUMNS: usize = 84;
 const MAP_ROWS: usize = 7;
 const LIST_LIMIT: usize = 400;
 
+/// What the scan thread hands back: the result, or why it crashed.
+type ScanOutcome = Result<(ScanResult, Vec<DupGroup>), String>;
+/// Shows a short message at the top of the window.
+type Toast = dyn Fn(&AppWindow, String);
+
+/// Lock a mutex even if a worker thread panicked while holding it.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Live counters of a running analysis: the scan, then the duplicate search.
 #[derive(Default)]
 struct Live {
@@ -109,7 +119,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .spawn();
     });
 
-    let pending: Arc<Mutex<Option<(ScanResult, Vec<DupGroup>)>>> = Arc::new(Mutex::new(None));
+    // Ok(result) when a scan finishes, Err(message) if it crashed.
+    let pending: Arc<Mutex<Option<ScanOutcome>>> = Arc::new(Mutex::new(None));
     let progress: Rc<RefCell<Option<Arc<Live>>>> = Rc::new(RefCell::new(None));
     let toast_timer = Rc::new(Timer::default());
 
@@ -136,15 +147,19 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::Builder::new()
                 .name("maxsweep-scan".into())
                 .spawn(move || {
-                    let mut r = scan(&root, &ScanOptions::default(), &p_t.scan);
-                    // Second pass over the whole result: identical files anywhere on disk.
-                    let candidates = std::mem::take(&mut r.dup_candidates);
-                    let dups = if r.cancelled {
-                        Vec::new()
-                    } else {
-                        find_duplicates(candidates, &p_t.dupes)
-                    };
-                    *pending_t.lock().unwrap() = Some((r, dups));
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut r = scan(&root, &ScanOptions::default(), &p_t.scan);
+                        // Second pass over the whole result: identical files anywhere on disk.
+                        let candidates = std::mem::take(&mut r.dup_candidates);
+                        let dups = if r.cancelled { Vec::new() } else { find_duplicates(candidates, &p_t.dupes) };
+                        (r, dups)
+                    }));
+                    let out = run.map_err(|e| {
+                        e.downcast_ref::<&str>().map(|s| s.to_string())
+                            .or_else(|| e.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown error".into())
+                    });
+                    *lock(&pending_t) = Some(out);
                 })
                 .expect("spawn scan thread");
 
@@ -171,7 +186,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     } else {
                         // Paint the map with what has been counted so far (~3 times a second).
                         tick.set(tick.get() + 1);
-                        if tick.get() % 3 == 0 {
+                        if tick.get().is_multiple_of(3) {
                             let cats: [u64; Category::ALL.len()] =
                                 std::array::from_fn(|i| p.scan.cats[i].load(Ordering::Relaxed));
                             set_map(&ui, Some(&cats), MapStage::Scanning);
@@ -189,15 +204,24 @@ fn main() -> Result<(), slint::PlatformError> {
                         );
                     }
                 }
-                if let Some((result, dups)) = pending.lock().unwrap().take() {
+                let finished = lock(&pending).take();
+                if let Some(outcome) = finished {
                     // Scan finished: stop polling so progress text can't overwrite the result.
                     progress.borrow_mut().take();
                     if let Some(t) = poll_weak.upgrade() {
                         t.stop();
                     }
                     ui.set_scanning(false);
-                    show_result(&ui, &mut state.borrow_mut(), result, &dups);
-                    devshot::after_scan(&ui);
+                    match outcome {
+                        Ok((result, dups)) => {
+                            show_result(&ui, &mut state.borrow_mut(), result, &dups);
+                            devshot::after_scan(&ui);
+                        }
+                        Err(e) => {
+                            ui.set_badge("[ SCAN FAILED ]".into());
+                            ui.set_status(format!("The scan stopped with an error: {e}. Nothing was changed. Try RESCAN.").into());
+                        }
+                    }
                 }
             });
         });
@@ -260,7 +284,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // Removing things: build the list, ask, then run it in the background.
-    let toast: Rc<dyn Fn(&AppWindow, String)> = {
+    let toast: Rc<Toast> = {
         let toast_timer = toast_timer.clone();
         Rc::new(move |ui: &AppWindow, msg: String| {
             ui.set_toast(msg.into());
@@ -356,14 +380,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let mode = job.mode;
             std::thread::spawn(move || {
                 let r = purge(&targets, mode, &dirs_home());
-                *done_t.lock().unwrap() = Some(r);
+                *lock(&done_t) = Some(r);
             });
             let ui_weak = ui.as_weak();
             let state = state.clone();
             let toast = toast.clone();
             let poll_weak = Rc::downgrade(&poll);
             poll.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-                let Some(report) = done.lock().unwrap().take() else { return };
+                let Some(report) = lock(&done).take() else { return };
                 if let Some(t) = poll_weak.upgrade() {
                     t.stop();
                 }
@@ -484,15 +508,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let home = dirs_home();
             let apps = maxsweep_core::apps::list_apps(None, &home);
             let orphans = maxsweep_core::apps::find_orphans(&apps, None, &home);
-            let icons = apps.iter().map(|a| icon_png(a)).collect();
-            *done_t.lock().unwrap() = Some((apps, orphans, icons));
+            let icons = apps.iter().map(icon_png).collect();
+            *lock(&done_t) = Some((apps, orphans, icons));
         });
         let ui_weak = ui.as_weak();
         let state = state.clone();
         let poll = Rc::new(Timer::default());
         let poll_weak = Rc::downgrade(&poll);
         poll.start(TimerMode::Repeated, Duration::from_millis(150), move || {
-            let Some((apps, orphans, icons)) = done.lock().unwrap().take() else { return };
+            let Some((apps, orphans, icons)) = lock(&done).take() else { return };
             if let Some(t) = poll_weak.upgrade() {
                 t.stop();
             }
@@ -584,7 +608,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 targets.push(Target { path: o.path.clone(), contents_only: false, size: o.size, keep: vec![] });
             }
             let cats = vec![Category::Apps; targets.len()];
+            let running = running_apps(st.apps.iter().filter(|a| a.selected).map(|a| a.info.path.clone()));
             ask(&ui, &mut st, targets, cats, Mode::Trash);
+            if !running.is_empty() {
+                let names: Vec<String> = running.iter().filter_map(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).collect();
+                let body = ui.get_confirm_body();
+                ui.set_confirm_body(format!("⚠ Still open: {}. Quit it first, or it may misbehave.\n\n{body}", names.join(", ")).into());
+            }
         });
     }
 
@@ -597,7 +627,7 @@ fn main() -> Result<(), slint::PlatformError> {
 ///   MAXSWEEP_SNAPSHOT=out.png    save a picture of the window after the scan, then quit
 mod devshot {
     use super::AppWindow;
-    use slint::{ComponentHandle, Model, Timer};
+    use slint::{ComponentHandle, Timer};
     use std::time::Duration;
 
     pub fn maybe_autoscan(ui: &AppWindow) {
@@ -626,23 +656,8 @@ mod devshot {
         if let Some(tab) = std::env::var("MAXSWEEP_TAB").ok().and_then(|t| t.parse().ok()) {
             ui.set_active_tab(tab);
         }
-        // MAXSWEEP_DEMO_PURGE=1 ticks every Large File and moves it to the Trash, but
-        // ONLY when the scanned folder is a throwaway folder named maxsweep-playground.
-        if std::env::var_os("MAXSWEEP_DEMO_PURGE").is_some() {
-            let root = super::scan_root();
-            if root.file_name().map_or(false, |n| n == "maxsweep-playground") {
-                ui.set_active_tab(2);
-                for i in 0..ui.get_lf_rows().row_count() {
-                    ui.invoke_lf_toggle(i as i32);
-                }
-                ui.invoke_sweep();
-                ui.invoke_confirm_yes();
-            } else {
-                eprintln!("MaxSweep: demo purge refused outside maxsweep-playground");
-            }
-        }
         // MAXSWEEP_DEMO_CLICK=x,y simulates a click on the Visualizer map (selection only).
-        if let Some(pt) = std::env::var("MAXSWEEP_DEMO_CLICK").ok() {
+        if let Ok(pt) = std::env::var("MAXSWEEP_DEMO_CLICK") {
             let v: Vec<f32> = pt.split(',').filter_map(|n| n.trim().parse().ok()).collect();
             if v.len() == 2 {
                 // after the map has been laid out (it redraws ~90 ms after the tab opens)
@@ -706,7 +721,7 @@ mod devshot {
         f.extend_from_slice(&1u16.to_le_bytes());
         f.extend_from_slice(&32u16.to_le_bytes());
         f.extend_from_slice(&[0u8; 24]); // no compression, default sizes/palette
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             f.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
         std::fs::write(path, f)
@@ -1165,12 +1180,35 @@ fn finish_purge(
 
 // ---------------------------------------------------------------- Apps
 
+/// Which of these app bundles have a process running from inside them.
+fn running_apps(apps: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let out = std::process::Command::new("ps").args(["-axo", "comm="]).output();
+    let Ok(out) = out else { return Vec::new() };
+    let procs = String::from_utf8_lossy(&out.stdout);
+    apps.filter(|a| {
+        let prefix = format!("{}/", a.display());
+        procs.lines().any(|l| l.starts_with(&prefix))
+    })
+    .collect()
+}
+
 /// Convert an app's .icns to a small PNG in our own cache, once.
 fn icon_png(a: &maxsweep_core::apps::AppInfo) -> Option<PathBuf> {
     let icns = a.icon.as_ref()?;
     let dir = dirs_home().join("Library/Caches/MaxSweep/icons");
     let _ = std::fs::create_dir_all(&dir);
-    let out = dir.join(format!("{}.png", a.bundle_id));
+    // The id comes from the app's own Info.plist: keep only safe characters so a
+    // crafted id like "../../x" can never write outside our cache folder.
+    let safe: String = a
+        .bundle_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let safe = safe.trim_start_matches('.');
+    if safe.is_empty() {
+        return None;
+    }
+    let out = dir.join(format!("{safe}.png"));
     if !out.exists() {
         let ok = std::process::Command::new("sips")
             .args(["-s", "format", "png", "--resampleHeightWidthMax", "128"])
@@ -1204,7 +1242,7 @@ fn used_text(e: &state::AppEntry) -> String {
 /// Fill the Apps tab: filters, list, inspector, uninstall bar.
 fn show_apps(ui: &AppWindow, st: &mut AppState) {
     st.ap_rebuild_view();
-    let unused = st.apps.iter().filter(|a| a.unused_days().map_or(false, |d| d > 90)).count();
+    let unused = st.apps.iter().filter(|a| a.unused_days().is_some_and(|d| d > 90)).count();
     let heavy = st.apps.iter().filter(|a| a.info.footprint() >= 1_000_000_000).count();
     let orphan_bytes: u64 = st.orphans.iter().map(|o| o.0.size).sum();
     let filters: Vec<SharedString> = vec![

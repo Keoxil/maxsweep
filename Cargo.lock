@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "maxsweep"
-version = "0.1.0"
+version = "2026.12.0-beta.1"
 dependencies = [
  "maxsweep-core",
  "slint",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "maxsweep-core"
-version = "0.1.0"
+version = "2026.12.0-beta.1"
 dependencies = [
  "blake3",
  "dirs",

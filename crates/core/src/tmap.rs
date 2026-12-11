@@ -172,8 +172,14 @@ pub fn layout(view: &Node, w: f32, h: f32, st: Style) -> Vec<Item> {
             // a big file straight at this level is a panel-sized tile of its own
             Ref::Leaf(i) => items.push(Item { kind: Kind::File(view.leaves[i as usize].color), end: idx as u32 + 1, ..base }),
             Ref::None => {
+                // a panel for the smallest folders: its grid sits below a header line
                 let n = (view.children.len() + view.leaves.len()).saturating_sub(MAX_PANELS - 1) as u32;
-                items.push(Item { kind: Kind::Rest(9), end: idx as u32 + 1, n, ..base });
+                items.push(Item { kind: Kind::Group, r: Ref::None, end: idx as u32 + 2, n, ..base.clone() });
+                let pad = st.tile_gap * 2.0;
+                items.push(Item {
+                    x: x + pad, y: y + st.header, w: (pw - 2.0 * pad).max(1.0), h: (ph - st.header - pad).max(1.0),
+                    kind: Kind::Rest(9), depth: 2, parent: idx as u32, end: idx as u32 + 2, n, ..base
+                });
             }
         }
     }

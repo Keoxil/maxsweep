@@ -13,15 +13,17 @@ pub enum JunkGroup {
     Browser,
     PackageManagers,
     Trash,
+    DeletedUsers,
 }
 
 impl JunkGroup {
-    pub const ALL: [JunkGroup; 5] = [
+    pub const ALL: [JunkGroup; 6] = [
         JunkGroup::SystemCaches,
         JunkGroup::Developer,
         JunkGroup::Browser,
         JunkGroup::PackageManagers,
         JunkGroup::Trash,
+        JunkGroup::DeletedUsers,
     ];
 
     pub fn label(self) -> &'static str {
@@ -31,6 +33,7 @@ impl JunkGroup {
             JunkGroup::Browser => "Browser & App Caches",
             JunkGroup::PackageManagers => "Package Managers & Build Output",
             JunkGroup::Trash => "Trash",
+            JunkGroup::DeletedUsers => "Deleted User Accounts",
         }
     }
 
@@ -40,7 +43,8 @@ impl JunkGroup {
             JunkGroup::Developer => (0x3D, 0xD6, 0x5A),
             JunkGroup::Browser => (0xFF, 0xD6, 0x2E),
             JunkGroup::PackageManagers => (0x22, 0xC7, 0xE0),
-            JunkGroup::Trash => (0xFF, 0x5A, 0x6E),
+            JunkGroup::Trash => (0xF2, 0x77, 0x5F),
+            JunkGroup::DeletedUsers => (0x7D, 0x8A, 0xA3),
         }
     }
 }
@@ -85,6 +89,7 @@ const RULES: &[(JunkGroup, &str, &str)] = &[
     (PackageManagers, "~/.gradle/caches", "Gradle cache"),
     (PackageManagers, "~/.cache", "Command-line tool caches"),
     (Trash, "~/.Trash", "Files already in the Trash"),
+    (DeletedUsers, "/Users/Deleted Users", "Data left by a removed macOS account"),
 ];
 
 /// Folder names that are always rebuildable output, wherever they appear.
@@ -110,6 +115,13 @@ pub fn find_junk(r: &ScanResult, home: &Path) -> Vec<JunkEntry> {
     while let Some((node, path)) = stack.pop() {
         for c in &node.children {
             let p = path.join(&*c.name);
+            if home.starts_with(&p) && p != home {
+                stack.push((c, p)); // on the way down to the home folder
+                continue;
+            }
+            if !in_project_area(&p, home) {
+                continue; // apps, ~/Library and dot-folders keep their node_modules
+            }
             if let Some(&(_, note)) = REBUILDABLE_DIRS.iter().find(|(n, _)| **n == *c.name) {
                 out.push(JunkEntry { group: PackageManagers, path: p, note, size: c.size });
             } else {
@@ -129,8 +141,20 @@ pub fn find_junk(r: &ScanResult, home: &Path) -> Vec<JunkEntry> {
         e.size = e.size.saturating_sub(inner);
     }
     out.retain(|e| e.size >= MIN_SIZE);
-    out.sort_by(|a, b| b.size.cmp(&a.size));
+    out.sort_by_key(|a| std::cmp::Reverse(a.size));
     out
+}
+
+/// Where a node_modules folder is your own project's (safe to reinstall):
+/// inside your home, not in ~/Library, not inside an app or a hidden folder
+/// (VS Code extensions, tool installs… would break without theirs).
+fn in_project_area(p: &Path, home: &Path) -> bool {
+    let Ok(rel) = p.strip_prefix(home) else { return false };
+    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    if parts.clone().next().is_some_and(|f| f == "Library") {
+        return false;
+    }
+    !parts.any(|c| c.starts_with('.') || c.ends_with(".app") || c.ends_with(".framework"))
 }
 
 /// True if another listed path sits between `outer` and `inner` (so it was
@@ -170,7 +194,9 @@ mod tests {
         // /Users/me/code/app/node_modules (30 MB) > pkg/node_modules (ignored, nested)
         let caches = dir("Caches", 5 * mb, vec![dir("Google", 0, vec![dir("Chrome", 20 * mb, vec![])])]);
         let nm = dir("node_modules", 30 * mb, vec![dir("pkg", 0, vec![dir("node_modules", 4 * mb, vec![])])]);
+        let vscode = dir(".vscode", 0, vec![dir("extensions", 0, vec![dir("node_modules", 9 * mb, vec![])])]);
         let me = dir("me", 0, vec![
+            vscode,
             dir("Library", 0, vec![caches]),
             dir("code", 0, vec![dir("app", 0, vec![nm])]),
         ]);

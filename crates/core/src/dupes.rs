@@ -59,7 +59,7 @@ pub fn find_duplicates(candidates: Vec<Candidate>, progress: &DupProgress) -> Ve
         .into_par_iter()
         .flat_map_iter(|bucket| {
             // Pass 2: first + last 64 KB.
-            let quick = split_by(bucket, |p, size| edge_hash(p, size), progress, true);
+            let quick = split_by(bucket, edge_hash, progress, true);
             // Pass 3: full content, only for files bigger than the edges.
             quick
                 .into_iter()
@@ -80,7 +80,7 @@ pub fn find_duplicates(candidates: Vec<Candidate>, progress: &DupProgress) -> Ve
             }
         })
         .collect();
-    groups.sort_by(|a, b| b.wasted().cmp(&a.wasted()));
+    groups.sort_by_key(|a| std::cmp::Reverse(a.wasted()));
     groups
 }
 

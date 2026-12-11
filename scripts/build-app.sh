@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)   # e.g. 2026.12.0-beta.1
+SHORT=${VERSION%%-*}                                          # 2026.12.0 (macOS wants numbers)
+BUILD=$(echo "$VERSION" | sed -n 's/.*[.-]\([0-9][0-9]*\)$/\1/p'); BUILD=${BUILD:-1}
 APP=dist/MaxSweep.app
 BUNDLE_ID=app.maxsweep.MaxSweep
 
@@ -47,8 +49,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key>             <string>AppIcon</string>
   <key>CFBundleIconName</key>             <string>AppIcon</string>
   <key>CFBundlePackageType</key>          <string>APPL</string>
-  <key>CFBundleShortVersionString</key>   <string>$VERSION</string>
-  <key>CFBundleVersion</key>              <string>$VERSION</string>
+  <key>CFBundleShortVersionString</key>   <string>$SHORT</string>
+  <key>CFBundleVersion</key>              <string>$BUILD</string>
   <key>LSMinimumSystemVersion</key>       <string>13.0</string>
   <key>LSApplicationCategoryType</key>    <string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key>      <true/>

@@ -14,6 +14,9 @@ pub struct Leftover {
     /// What it is, e.g. "Config & Support Files".
     pub label: &'static str,
     pub size: u64,
+    /// Named exactly after the app's bundle id. Looser matches (same name, same
+    /// vendor prefix) may belong to other apps, so they are never pre-ticked.
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +82,12 @@ pub fn list_apps(scan: Option<&ScanResult>, home: &Path) -> Vec<AppInfo> {
     for (a, u) in apps.iter_mut().zip(used) {
         a.last_used = u;
     }
-    apps.sort_by(|a, b| b.footprint().cmp(&a.footprint()));
+    apps.sort_by_key(|a| std::cmp::Reverse(a.footprint()));
     apps
 }
 
 fn is_app(p: &Path) -> bool {
-    p.extension().map_or(false, |e| e == "app") && p.is_dir()
+    p.extension().is_some_and(|e| e == "app") && p.is_dir()
 }
 
 /// Names inside each ~/Library place, read once and shared by all apps.
@@ -120,11 +123,11 @@ fn read_app(path: &Path, scan: Option<&ScanResult>, places: &[(PathBuf, &'static
             if belongs_to(n, &bundle_id, &stem) {
                 let p = dir.join(n);
                 let size = size_of(&p, scan);
-                leftovers.push(Leftover { path: p, label, size });
+                leftovers.push(Leftover { path: p, label, size, exact: is_exact(n, &bundle_id) });
             }
         }
     }
-    leftovers.sort_by(|a, b| b.size.cmp(&a.size));
+    leftovers.sort_by_key(|a| std::cmp::Reverse(a.size));
     Some(AppInfo {
         size: size_of(path, scan),
         name,
@@ -135,6 +138,13 @@ fn read_app(path: &Path, scan: Option<&ScanResult>, places: &[(PathBuf, &'static
         icon: icon.filter(|p| p.exists()),
         leftovers,
     })
+}
+
+/// `com.foo.App`, `com.foo.App.plist`, `com.foo.App.savedState` or `TEAMID.com.foo.App`.
+fn is_exact(n: &str, bundle_id: &str) -> bool {
+    let (n, id) = (n.to_ascii_lowercase(), bundle_id.to_ascii_lowercase());
+    let stem = n.trim_end_matches(".plist").trim_end_matches(".savedstate");
+    stem == id || stem.ends_with(&format!(".{id}"))
 }
 
 /// Does a ~/Library entry named `n` belong to this app?
@@ -180,6 +190,9 @@ fn find_node<'a>(root: &'a Node, root_path: &Path, target: &Path) -> Option<&'a 
 
 /// "Last opened" dates from Spotlight, one `mdls` call for all apps.
 fn last_used_dates(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    if paths.is_empty() {
+        return Vec::new(); // mdls with no file would just print its usage
+    }
     let out = std::process::Command::new("mdls")
         .args(["-name", "kMDItemLastUsedDate", "-raw", "-nullMarker", "-"])
         .args(paths)
@@ -231,7 +244,7 @@ pub fn find_orphans(apps: &[AppInfo], scan: Option<&ScanResult>, home: &Path) ->
             let name = e.file_name().to_string_lossy().to_ascii_lowercase();
             let id = name.trim_end_matches(".savedstate");
             let looks_like_id = id.matches('.').count() >= 2
-                && id.chars().next().map_or(false, |c| c.is_ascii_alphabetic());
+                && id.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
             if !looks_like_id || id.starts_with("com.apple.") || id.starts_with("group.") {
                 continue;
             }
@@ -242,11 +255,11 @@ pub fn find_orphans(apps: &[AppInfo], scan: Option<&ScanResult>, home: &Path) ->
             let p = e.path();
             let size = size_of(&p, scan);
             if size >= 1_000_000 {
-                out.push(Leftover { path: p, label, size });
+                out.push(Leftover { path: p, label, size, exact: true });
             }
         }
     }
-    out.sort_by(|a, b| b.size.cmp(&a.size));
+    out.sort_by_key(|a| std::cmp::Reverse(a.size));
     out
 }
 
@@ -262,6 +275,10 @@ mod tests {
         assert!(belongs_to("Docker", "com.docker.docker", "Docker"));
         assert!(!belongs_to("com.docker.dockerx", "com.docker.docker", "Docker"));
         assert!(!belongs_to("Zoom", "com.example.zo", "Zo")); // short names never match by name
+        assert!(is_exact("com.docker.docker.plist", "com.docker.docker"));
+        assert!(is_exact("9BNSXJN65R.com.docker.docker", "com.docker.docker"));
+        assert!(!is_exact("com.docker.docker.helper", "com.docker.docker"));
+        assert!(!is_exact("Docker", "com.docker.docker"));
     }
 
     #[test]

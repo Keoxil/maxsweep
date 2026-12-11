@@ -106,8 +106,10 @@ pub struct AppEntry {
 
 impl AppEntry {
     pub fn new(info: AppInfo) -> Self {
-        let n = info.leftovers.len() + 1;
-        AppEntry { info, selected: false, files_on: vec![true; n], icon_png: None }
+        // The bundle and exact-id leftovers are ticked; looser matches never are.
+        let mut files_on = vec![true];
+        files_on.extend(info.leftovers.iter().map(|l| l.exact));
+        AppEntry { info, selected: false, files_on, icon_png: None }
     }
     /// (path, size, label) for the bundle and each leftover.
     pub fn files(&self) -> Vec<(PathBuf, u64, &'static str)> {
@@ -187,18 +189,19 @@ impl AppState {
                 });
             }
         }
-        large.sort_by(|a, b| b.size.cmp(&a.size));
+        large.sort_by_key(|a| std::cmp::Reverse(a.size));
         self.large = large;
         self.lf_filter = 0;
     }
 
-    /// Load Sweep entries. Everything is ticked except node_modules, which may
-    /// belong to projects you are working on right now.
+    /// Load Sweep entries, ticked by default except the ones noted below.
     pub fn load_junk(&mut self, junk: Vec<JunkEntry>) {
         self.junk = junk
             .into_iter()
             .map(|e| {
-                let on = !e.path.ends_with("node_modules");
+                // node_modules may be a project you work on; a deleted account's data is
+                // someone's files: both are listed but never pre-ticked.
+                let on = !e.path.ends_with("node_modules") && e.group != JunkGroup::DeletedUsers;
                 (e, on)
             })
             .collect();
@@ -211,7 +214,7 @@ impl AppState {
         self.items.retain(|e| !gone(&e.item.path));
         self.large.retain(|e| !gone(&e.path));
         // A duplicate whose original was removed is no longer a spare copy.
-        self.large.retain(|e| e.original.as_ref().map_or(true, |o| !gone(o)));
+        self.large.retain(|e| e.original.as_ref().is_none_or(|o| !gone(o)));
         self.junk.retain(|e| !removed.contains(&e.0.path));
         self.apps.retain(|a| !gone(&a.info.path));
         for a in &mut self.apps {
@@ -241,7 +244,7 @@ impl AppState {
         self.ap_view = match self.ap_filter {
             AP_ORPHANS => (0..self.orphans.len()).collect(),
             AP_UNUSED => (0..self.apps.len())
-                .filter(|&i| self.apps[i].unused_days().map_or(false, |d| d > 90))
+                .filter(|&i| self.apps[i].unused_days().is_some_and(|d| d > 90))
                 .collect(),
             AP_HEAVY => (0..self.apps.len())
                 .filter(|&i| self.apps[i].info.footprint() >= 1_000_000_000)
@@ -296,11 +299,11 @@ impl AppState {
 
     pub fn apply_sort(&mut self) {
         match self.sort {
-            SortMode::Size => self.items.sort_by(|a, b| b.item.size.cmp(&a.item.size)),
-            SortMode::Oldest => self.items.sort_by(|a, b| a.item.modified.cmp(&b.item.modified)),
+            SortMode::Size => self.items.sort_by_key(|a| std::cmp::Reverse(a.item.size)),
+            SortMode::Oldest => self.items.sort_by_key(|a| a.item.modified),
             SortMode::Name => self
                 .items
-                .sort_by(|a, b| a.item.name.to_lowercase().cmp(&b.item.name.to_lowercase())),
+                .sort_by_key(|a| a.item.name.to_lowercase()),
         }
     }
 

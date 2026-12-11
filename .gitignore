@@ -3,3 +3,4 @@
 /dist
 .src-transfer.tgz
 .venv-tools
+*.tgz

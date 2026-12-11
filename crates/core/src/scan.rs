@@ -150,7 +150,7 @@ pub fn scan(root: &Path, opts: &ScanOptions, progress: &Progress) -> ScanResult 
     node.name = root.to_string_lossy().into();
 
     let mut items = shared.items.into_inner().unwrap();
-    items.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    items.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
     items.truncate(opts.max_items);
 
     let mut categories = [0u64; Category::ALL.len()];
@@ -335,10 +335,57 @@ fn walk(dir: &Path, ctx: Ctx, sh: &Shared) -> Node {
         node.dirs += c.dirs + 1;
     }
     node.children = children;
-    node.children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-    node.leaves.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    node.children.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
+    node.leaves.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
     node.leaves.shrink_to_fit();
     node
+}
+
+impl Node {
+    /// Remove the entry at `rel` (path components below this folder) from the
+    /// tree and take its size off every folder above it. Returns (bytes, files).
+    pub fn remove_rel(&mut self, rel: &[String]) -> Option<(u64, u64)> {
+        let (first, rest) = rel.split_first()?;
+        let removed = if rest.is_empty() {
+            if let Some(i) = self.children.iter().position(|c| *c.name == **first) {
+                let c = self.children.remove(i);
+                Some((c.size, c.files))
+            } else if let Some(i) = self.leaves.iter().position(|l| *l.name == **first) {
+                let l = self.leaves.remove(i);
+                Some((l.size, 1))
+            } else {
+                None
+            }
+        } else {
+            let child = self.children.iter_mut().find(|c| *c.name == **first)?;
+            let r = child.remove_rel(rest);
+            // keep children sorted after a folder shrank
+            self.children.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
+            r
+        };
+        if let Some((bytes, files)) = removed {
+            self.size = self.size.saturating_sub(bytes);
+            self.logical = self.logical.saturating_sub(bytes);
+            self.files = self.files.saturating_sub(files);
+        }
+        removed
+    }
+}
+
+impl ScanResult {
+    /// Forget `path` (and everything inside it) after it was removed from disk.
+    pub fn remove_path(&mut self, path: &Path) -> Option<(u64, u64)> {
+        let rel = path.strip_prefix(&self.root_path).ok()?;
+        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let r = self.root.remove_rel(&parts);
+        if let Some((_, f)) = r {
+            self.files = self.files.saturating_sub(f);
+        }
+        r
+    }
 }
 
 #[cfg(test)]
@@ -366,52 +413,5 @@ mod tests {
         assert!(!r.items.iter().any(|i| i.name == "media.mov"));
         assert!(r.items.iter().any(|i| i.name == "clip.mp4"));
         fs::remove_dir_all(&base).unwrap();
-    }
-}
-
-impl Node {
-    /// Remove the entry at `rel` (path components below this folder) from the
-    /// tree and take its size off every folder above it. Returns (bytes, files).
-    pub fn remove_rel(&mut self, rel: &[String]) -> Option<(u64, u64)> {
-        let (first, rest) = rel.split_first()?;
-        let removed = if rest.is_empty() {
-            if let Some(i) = self.children.iter().position(|c| *c.name == **first) {
-                let c = self.children.remove(i);
-                Some((c.size, c.files))
-            } else if let Some(i) = self.leaves.iter().position(|l| *l.name == **first) {
-                let l = self.leaves.remove(i);
-                Some((l.size, 1))
-            } else {
-                None
-            }
-        } else {
-            let child = self.children.iter_mut().find(|c| *c.name == **first)?;
-            let r = child.remove_rel(rest);
-            // keep children sorted after a folder shrank
-            self.children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-            r
-        };
-        if let Some((bytes, files)) = removed {
-            self.size = self.size.saturating_sub(bytes);
-            self.logical = self.logical.saturating_sub(bytes);
-            self.files = self.files.saturating_sub(files);
-        }
-        removed
-    }
-}
-
-impl ScanResult {
-    /// Forget `path` (and everything inside it) after it was removed from disk.
-    pub fn remove_path(&mut self, path: &Path) -> Option<(u64, u64)> {
-        let rel = path.strip_prefix(&self.root_path).ok()?;
-        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        if parts.is_empty() {
-            return None;
-        }
-        let r = self.root.remove_rel(&parts);
-        if let Some((_, f)) = r {
-            self.files = self.files.saturating_sub(f);
-        }
-        r
     }
 }

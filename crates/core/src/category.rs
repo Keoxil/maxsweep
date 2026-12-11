@@ -192,21 +192,6 @@ pub fn is_ai_dir_name(name: &str) -> bool {
     matches!(name, ".ollama" | ".lmstudio" | "huggingface" | "lm-studio")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extensions() {
-        assert_eq!(extension("a.MP4").as_deref(), Some("mp4"));
-        assert_eq!(extension(".zshrc"), None);
-        assert_eq!(extension("noext"), None);
-        assert_eq!(kind_label("x.gguf", false), "AI Model");
-        assert_eq!(kind_label("Photos Library.photoslibrary", true), "Library");
-        assert!(is_package_dir("Docker.app"));
-    }
-}
-
 /// Vivid colours for treemap tiles. Index 0..9 match `Category::ALL`; the rest
 /// are extra file families so the map stays colourful. No browns.
 pub const PALETTE: [(u8, u8, u8); 16] = [
@@ -255,4 +240,19 @@ pub fn leaf_color(name: &str, cat: Category) -> u8 {
     let h = ext.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     const VIVID: [u8; 6] = [10, 11, 12, 13, 6, 0];
     VIVID[(h as usize) % VIVID.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension("a.MP4").as_deref(), Some("mp4"));
+        assert_eq!(extension(".zshrc"), None);
+        assert_eq!(extension("noext"), None);
+        assert_eq!(kind_label("x.gguf", false), "AI Model");
+        assert_eq!(kind_label("Photos Library.photoslibrary", true), "Library");
+        assert!(is_package_dir("Docker.app"));
+    }
 }
