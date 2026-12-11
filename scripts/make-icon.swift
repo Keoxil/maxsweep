@@ -1,12 +1,15 @@
 // Draws the MaxSweep app icon (1024x1024 PNG) with CoreGraphics.
 // The motif is the app's own disk map: coloured columns on the left, empty on the right.
 // Usage: swift scripts/make-icon.swift assets/icon-1024.png
+//        swift scripts/make-icon.swift assets/grid-layer.png layer   (grid only, transparent,
+//        for the layered .icon that macOS 26+ uses for its Clear / Tinted icon styles)
 
 import AppKit
 import CoreGraphics
 
 let size: CGFloat = 1024
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "icon-1024.png"
+let layerOnly = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "layer"
 
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 let ctx = CGContext(data: nil, width: Int(size), height: Int(size), bitsPerComponent: 8,
@@ -22,6 +25,7 @@ func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
 let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
 let tilePath = CGPath(roundedRect: tile, cornerWidth: 186, cornerHeight: 186, transform: nil)
 
+if !layerOnly {
 // Soft drop shadow under the tile
 ctx.saveGState()
 ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 40, color: rgb(0x000000, 0.55))
@@ -43,6 +47,7 @@ ctx.addPath(tilePath)
 ctx.setStrokeColor(rgb(0xffffff, 0.10))
 ctx.setLineWidth(3)
 ctx.strokePath()
+}
 
 // 2. The block map: 6 columns x 6 rows, filled column by column from the left.
 let palette: [UInt32] = [0x8B3DFF, 0xFF2E88, 0x2F6BFF, 0x3DD65A, 0x22C7E0, 0xFFD62E]
@@ -77,7 +82,7 @@ for i in 0..<(cols * rows) {
         ctx.restoreGState()
     } else {
         ctx.addPath(p)
-        ctx.setFillColor(rgb(0x15151a))
+        ctx.setFillColor(layerOnly ? rgb(0xffffff, 0.18) : rgb(0x15151a))
         ctx.fillPath()
         ctx.addPath(p)
         ctx.setStrokeColor(rgb(0xffffff, 0.08))
@@ -87,12 +92,14 @@ for i in 0..<(cols * rows) {
 }
 
 // 3. A soft sheen across the top half of the tile.
+if !layerOnly {
 ctx.saveGState()
 ctx.addPath(tilePath)
 ctx.clip()
 let sheen = CGGradient(colorsSpace: space, colors: [rgb(0xffffff, 0.07), rgb(0xffffff, 0)] as CFArray, locations: [0, 1])!
 ctx.drawLinearGradient(sheen, start: CGPoint(x: 0, y: tile.maxY), end: CGPoint(x: 0, y: tile.midY), options: [])
 ctx.restoreGState()
+}
 
 // Save
 let img = ctx.makeImage()!

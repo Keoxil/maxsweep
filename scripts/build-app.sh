@@ -24,7 +24,16 @@ echo "▸ Bundle…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/maxsweep "$APP/Contents/MacOS/MaxSweep"
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# Layered icon (assets/AppIcon.icon) so macOS 26+ draws it properly in the
+# Clear / Tinted icon styles; plain .icns from the PNG if actool isn't there.
+if xcrun --find actool >/dev/null 2>&1; then
+  [ -f assets/AppIcon.icon/Assets/grid.png ] || swift scripts/make-icon.swift assets/AppIcon.icon/Assets/grid.png layer
+  xcrun actool assets/AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon \
+    --platform macosx --minimum-deployment-target 13.0 \
+    --output-partial-info-plist "$(dirname "$ICONSET")/partial.plist" >/dev/null
+else
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -36,6 +45,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key>           <string>$BUNDLE_ID</string>
   <key>CFBundleExecutable</key>           <string>MaxSweep</string>
   <key>CFBundleIconFile</key>             <string>AppIcon</string>
+  <key>CFBundleIconName</key>             <string>AppIcon</string>
   <key>CFBundlePackageType</key>          <string>APPL</string>
   <key>CFBundleShortVersionString</key>   <string>$VERSION</string>
   <key>CFBundleVersion</key>              <string>$VERSION</string>

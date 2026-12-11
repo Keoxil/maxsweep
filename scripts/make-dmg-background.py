@@ -1,83 +1,109 @@
-"""Draws the DMG window background (660x420 pt, saved @2x) in MaxSweep's style.
+"""Draws the DMG window background in MaxSweep's style, at 1x and 2x.
 
-Layout (points): app icon at (170, 205), Applications at (490, 205).
-Usage: python3 scripts/make-dmg-background.py assets/dmg-background.png
+Finder shows the background at the window size in points, so we make
+background.png (660x420) and background@2x.png (1320x840) and combine them into
+one multi-resolution TIFF with `tiffutil -cathidpicheck` (see make-dmg.sh).
+
+Layout (points): app icon centred at (170, 196), Applications at (490, 196).
+Finder writes icon names in dark text, so each icon sits on a light card.
+
+Usage: python3 scripts/make-dmg-background.py assets/dmg-background
+       -> assets/dmg-background.png and assets/dmg-background@2x.png
 """
 import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-S = 2  # retina
-W, H = 660 * S, 420 * S
-out = sys.argv[1] if len(sys.argv) > 1 else "dmg-background.png"
-
-img = Image.new("RGB", (W, H), (10, 10, 13))
-d = ImageDraw.Draw(img)
-
-# Subtle vertical gradient
-for y in range(H):
-    t = y / H
-    c = int(20 - 10 * t)
-    d.line([(0, y), (W, y)], fill=(c, c, c + 4))
-
-# The disk-map motif along the bottom: coloured columns fading into empty ones.
-palette = [(0x8B, 0x3D, 0xFF), (0xFF, 0x2E, 0x88), (0x2F, 0x6B, 0xFF),
+W_PT, H_PT = 660, 420
+ICON_Y = 196          # centre of the icon row
+LABEL_Y = 270         # centre of Finder's name label under a 112 pt icon
+APP_X, APPS_X = 170, 490
+PALETTE = [(0x8B, 0x3D, 0xFF), (0xFF, 0x2E, 0x88), (0x2F, 0x6B, 0xFF),
            (0x3D, 0xD6, 0x5A), (0x22, 0xC7, 0xE0), (0xFF, 0xD6, 0x2E)]
-cell, gap, rows = 9 * S, 4 * S, 3
-cols = (W - 40 * S) // (cell + gap)
-x0 = (W - cols * (cell + gap) + gap) // 2
-y0 = H - 34 * S - rows * (cell + gap)
-filled_cols = cols * 2 // 5
-glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-g = ImageDraw.Draw(glow)
-for col in range(cols):
-    for row in range(rows):
-        x = x0 + col * (cell + gap)
-        y = y0 + row * (cell + gap)
-        box = [x, y, x + cell, y + cell]
-        if col < filled_cols:
-            c = palette[min(col * len(palette) // filled_cols, len(palette) - 1)]
-            g.rounded_rectangle(box, radius=2 * S, fill=c + (110,))
-            d.rounded_rectangle(box, radius=2 * S, fill=c)
-        else:
-            d.rounded_rectangle(box, radius=2 * S, fill=(22, 22, 27), outline=(34, 34, 41))
-img.paste(Image.alpha_composite(img.convert("RGBA"), glow.filter(ImageFilter.GaussianBlur(6 * S))).convert("RGB"))
-d = ImageDraw.Draw(img)
-# redraw crisp squares over the glow
-for col in range(filled_cols):
-    for row in range(rows):
-        x = x0 + col * (cell + gap)
-        y = y0 + row * (cell + gap)
-        c = palette[min(col * len(palette) // filled_cols, len(palette) - 1)]
-        d.rounded_rectangle([x, y, x + cell, y + cell], radius=2 * S, fill=c)
 
 
-def font(size, bold=False):
-    for name in (["SFNS.ttf", "SF-Pro-Display-Bold.otf"] if bold else ["SFNS.ttf"]) + ["Helvetica.ttc"]:
-        for base in ("/System/Library/Fonts/", "/Library/Fonts/"):
-            try:
-                return ImageFont.truetype(base + name, size * S)
-            except OSError:
-                pass
+def font(size, s, bold=False):
+    names = ["SFNS.ttf", "Helvetica.ttc"]
+    for name in names:
+        try:
+            f = ImageFont.truetype("/System/Library/Fonts/" + name, size * s)
+            if bold:
+                try:
+                    f.set_variation_by_name("Bold")
+                except Exception:
+                    pass
+            return f
+        except OSError:
+            continue
     return ImageFont.load_default()
 
 
-def mono(size):
+def mono(size, s):
     try:
-        return ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", size * S)
+        return ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", size * s)
     except OSError:
-        return font(size)
+        return font(size, s)
 
 
-# Header text
-d.text((W // 2, 44 * S), "MaxSweep", font=font(26, True), fill=(242, 242, 245), anchor="mm")
-d.text((W // 2, 72 * S), "DRAG TO APPLICATIONS TO INSTALL", font=mono(11), fill=(128, 128, 140), anchor="mm")
+def draw(s):
+    W, H = W_PT * s, H_PT * s
+    img = Image.new("RGB", (W, H))
+    d = ImageDraw.Draw(img)
+    for y in range(H):  # soft vertical gradient
+        c = int(21 - 11 * y / H)
+        d.line([(0, y), (W, y)], fill=(c, c, c + 4))
 
-# Arrow between the two icons (icons are drawn by Finder at y=205pt)
-ay = 205 * S
-ax0, ax1 = 250 * S, 410 * S
-for i, x in enumerate(range(ax0, ax1, 14 * S)):
-    d.rounded_rectangle([x, ay - 2 * S, x + 8 * S, ay + 2 * S], radius=2 * S, fill=(90, 90, 104))
-d.polygon([(ax1 + 6 * S, ay), (ax1 - 8 * S, ay - 9 * S), (ax1 - 8 * S, ay + 9 * S)], fill=(150, 150, 165))
+    # Title block, well above the icons
+    d.text((W // 2, 46 * s), "MaxSweep", font=font(26, s, bold=True), fill=(242, 242, 245), anchor="mm")
+    d.text((W // 2, 74 * s), "DRAG TO APPLICATIONS TO INSTALL", font=mono(10, s), fill=(122, 122, 136), anchor="mm")
 
-img.save(out)
-print("background written to", out)
+    # A light card behind each icon and its name: Finder writes names in dark
+    # text, so they stay readable even if the label lands a few points off.
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    cards = []
+    for cx in (APP_X, APPS_X):
+        box = [(cx - 92) * s, (ICON_Y - 80) * s, (cx + 92) * s, (LABEL_Y + 24) * s]
+        cards.append(box)
+        sd.rounded_rectangle([box[0], box[1] + 6 * s, box[2], box[3] + 6 * s], radius=22 * s, fill=(0, 0, 0, 150))
+    img = Image.alpha_composite(img.convert("RGBA"), shadow.filter(ImageFilter.GaussianBlur(10 * s))).convert("RGB")
+    d = ImageDraw.Draw(img)
+    for box in cards:
+        d.rounded_rectangle(box, radius=22 * s, fill=(232, 232, 238))
+        d.rounded_rectangle(box, radius=22 * s, outline=(255, 255, 255), width=max(1, s))
+
+    # Arrow between the icons
+    for x in range(276 * s, 372 * s, 13 * s):
+        d.rounded_rectangle([x, ICON_Y * s - 2 * s, x + 7 * s, ICON_Y * s + 2 * s], radius=2 * s, fill=(84, 84, 98))
+    tip = 386 * s
+    d.polygon([(tip, ICON_Y * s), (tip - 13 * s, ICON_Y * s - 8 * s), (tip - 13 * s, ICON_Y * s + 8 * s)], fill=(150, 150, 166))
+
+    # Disk-map strip along the bottom: coloured columns, then empty ones
+    cell, gap, rows = 8 * s, 4 * s, 3
+    cols = (W - 48 * s) // (cell + gap)
+    x0 = (W - cols * (cell + gap) + gap) // 2
+    y0 = H - 30 * s - rows * (cell + gap)
+    filled = cols * 2 // 5
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    g = ImageDraw.Draw(glow)
+    squares = []
+    for col in range(cols):
+        for row in range(rows):
+            x, y = x0 + col * (cell + gap), y0 + row * (cell + gap)
+            box = [x, y, x + cell, y + cell]
+            if col < filled:
+                c = PALETTE[min(col * len(PALETTE) // filled, len(PALETTE) - 1)]
+                g.rounded_rectangle(box, radius=2 * s, fill=c + (100,))
+                squares.append((box, c, None))
+            else:
+                squares.append((box, (22, 22, 27), (34, 34, 41)))
+    img = Image.alpha_composite(img.convert("RGBA"), glow.filter(ImageFilter.GaussianBlur(5 * s))).convert("RGB")
+    d = ImageDraw.Draw(img)
+    for box, fill, outline in squares:
+        d.rounded_rectangle(box, radius=2 * s, fill=fill, outline=outline)
+    return img
+
+
+base = sys.argv[1] if len(sys.argv) > 1 else "dmg-background"
+draw(1).save(base + ".png")
+draw(2).save(base + "@2x.png")
+print("background written to", base + ".png", "and", base + "@2x.png")
