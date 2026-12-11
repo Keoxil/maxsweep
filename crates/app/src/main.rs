@@ -286,11 +286,11 @@ mod devshot {
     }
 
     pub fn after_scan(ui: &AppWindow) {
-        let Some(out) = std::env::var_os("MAXSWEEP_SNAPSHOT") else { return };
-        // MAXSWEEP_TAB=1 photographs the Visualizer instead of the Scan tab.
+        // MAXSWEEP_TAB=1 jumps to the Visualizer once the scan is done.
         if let Some(tab) = std::env::var("MAXSWEEP_TAB").ok().and_then(|t| t.parse().ok()) {
             ui.set_active_tab(tab);
         }
+        let Some(out) = std::env::var_os("MAXSWEEP_SNAPSHOT") else { return };
         let ui_weak = ui.as_weak();
         // Give the renderer a moment to paint the results first.
         Timer::single_shot(Duration::from_millis(700), move || {
