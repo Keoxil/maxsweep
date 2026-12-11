@@ -1,0 +1,274 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { MonoText, Badge, CheckBox, FileIcon, OutlineButton } from "components.slint";
+
+export struct ItemRow {
+    name: string,
+    kind: string,
+    folder: string,
+    age: string,
+    size: string,
+    fraction: float,
+    selected: bool,
+    icon: string,
+}
+
+export struct LegendEntry {
+    label: string,
+    value: string,
+    color: color,
+    outline: bool,
+}
+
+// kind: 0 = category colour, 1 = used but not scanned, 2 = free space
+export struct Cell {
+    color: color,
+    kind: int,
+}
+
+component Legend inherits HorizontalLayout {
+    in property <[LegendEntry]> entries;
+    spacing: 30px;
+    alignment: start;
+    for e in entries: HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 2px;
+            background: e.outline ? transparent : e.color;
+            border-width: e.outline ? 1px : 0px;
+            border-color: Theme.muted;
+        }
+        Text { text: e.label; color: Theme.text; font-family: Theme.mono; font-size: 16px; vertical-alignment: center; }
+        Text { text: e.value; color: Theme.muted; font-family: Theme.mono; font-size: 16px; vertical-alignment: center; }
+    }
+}
+
+component DiskMap inherits Rectangle {
+    in property <[Cell]> cells;
+    in property <int> columns: 84;
+    in property <int> rows: 7;
+    property <length> step: (self.width - 8px) / columns;
+    height: step * rows + 8px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: #0b0b0e;
+    for c[i] in cells: Rectangle {
+        x: 4px + mod(i, root.columns) * root.step + 1px;
+        y: 4px + floor(i / root.columns) * root.step + 1px;
+        width: root.step - 3px;
+        height: root.step - 3px;
+        border-radius: 1px;
+        background: c.kind == 0 ? c.color : c.kind == 1 ? #26262c : transparent;
+        border-width: c.kind == 2 ? 1px : 0px;
+        border-color: #1d1d23;
+    }
+}
+
+component ItemLine inherits Rectangle {
+    in property <ItemRow> data;
+    callback toggled();
+    callback reveal();
+    height: 93px;
+    HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-right: 16px; // room for the ListView scrollbar
+        spacing: 18px;
+        CheckBox {
+            y: 16px;
+            checked: data.selected;
+            toggled => { root.toggled(); }
+        }
+        FileIcon { y: 12px; icon: data.icon; }
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                name := Text {
+                    text: data.name;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        double-clicked => { root.reveal(); }
+                    }
+                }
+                Rectangle {
+                    background: #1b1b21;
+                    border-radius: 3px;
+                    width: tag.preferred-width + 14px;
+                    height: 26px;
+                    tag := Text { text: data.kind; color: Theme.text-dim; font-family: Theme.mono; font-size: 14px; }
+                }
+            }
+            Text { text: data.folder; color: Theme.text-dim; font-family: Theme.mono; font-size: 15px; overflow: elide; }
+            HorizontalLayout {
+                height: 4px;
+                // Track uses 86% of the column, the rest stays empty.
+                Rectangle {
+                    horizontal-stretch: 86;
+                    border-radius: 2px;
+                    background: Theme.track;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * data.fraction;
+                        border-radius: 2px;
+                        background: Theme.track-fill;
+                    }
+                }
+                Rectangle { horizontal-stretch: 14; }
+            }
+        }
+        Text {
+            text: data.age;
+            color: Theme.muted;
+            font-family: Theme.mono;
+            font-size: 15px;
+            letter-spacing: 1px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 150px;
+        }
+        Text {
+            text: data.size;
+            color: Theme.text;
+            font-family: Theme.mono;
+            font-size: 17px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            width: 110px;
+        }
+        HorizontalLayout {
+            width: 112px;
+            alignment: end;
+            OutlineButton {
+                y: 14px;
+                text: data.selected ? "REMOVE" : "KEEP";
+                fg: data.selected ? Theme.danger : Theme.text-dim;
+                stroke: data.selected ? #5a1f2b : Theme.border-strong;
+                fill: data.selected ? Theme.danger-bg : transparent;
+                clicked => { root.toggled(); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component ScanPage inherits Rectangle {
+    in property <bool> scanning;
+    in property <bool> scanned;
+    in property <string> headline;
+    in property <string> badge;
+    in property <string> status;
+    in property <string> sort-label;
+    in property <[Cell]> cells;
+    in property <[LegendEntry]> legend-top;
+    in property <[LegendEntry]> legend-bottom;
+    in property <[ItemRow]> items;
+    callback start-scan();
+    callback cancel-scan();
+    callback cycle-sort();
+    callback toggle-item(int);
+    callback reveal-item(int);
+
+    VerticalLayout {
+        padding-left: 48px;
+        padding-right: 48px;
+        padding-top: 34px;
+        // Keep the list clear of the floating purge bar (104px + 30px margin).
+        padding-bottom: root.scanned ? 146px : 24px;
+        spacing: 0px;
+
+        MonoText { text: "DRIVE SCAN & VISUALIZER // FULL DISK MAP"; font-size: 16px; }
+
+        HorizontalLayout {
+            padding-top: 6px;
+            padding-bottom: 22px;
+            spacing: 22px;
+            Text {
+                text: root.headline;
+                color: Theme.text;
+                font-size: 64px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+            if root.badge != "": Badge { y: (parent.height - self.height) / 2; text: root.badge; }
+            Text {
+                text: root.status;
+                color: Theme.text-dim;
+                font-family: Theme.mono;
+                font-size: 16px;
+                letter-spacing: 0.4px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                if root.scanning: OutlineButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "CANCEL";
+                    clicked => { root.cancel-scan(); }
+                }
+                if !root.scanning: OutlineButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.scanned ? "RESCAN" : "START SCAN";
+                    fg: root.scanned ? Theme.text-dim : Theme.accent;
+                    stroke: root.scanned ? Theme.border-strong : Theme.accent;
+                    clicked => { root.start-scan(); }
+                }
+                if root.scanned: OutlineButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.sort-label;
+                    clicked => { root.cycle-sort(); }
+                }
+            }
+        }
+
+        DiskMap { cells: root.cells; }
+
+        VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 22px;
+            spacing: 14px;
+            Legend { entries: root.legend-top; }
+            Legend { entries: root.legend-bottom; }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        if root.items.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text {
+                text: root.scanning ? "Indexing your drive… large files will appear here when the scan finishes."
+                    : root.scanned ? "No large files found." : "Press START SCAN to map your whole drive. Nothing is deleted without your review.";
+                color: Theme.muted;
+                font-family: Theme.mono;
+                font-size: 15px;
+            }
+        }
+        if root.items.length > 0: ListView {
+            vertical-stretch: 1;
+            for item[i] in root.items: ItemLine {
+                data: item;
+                toggled => { root.toggle-item(i); }
+                reveal => { root.reveal-item(i); }
+            }
+        }
+    }
+}

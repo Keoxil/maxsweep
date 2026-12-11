@@ -1,0 +1,146 @@
+import { Theme } from "theme.slint";
+
+export component MonoText inherits Text {
+    font-family: Theme.mono;
+    color: Theme.muted;
+    font-size: 13px;
+    letter-spacing: 0.6px;
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.badge-text;
+    in property <color> bg: Theme.badge-bg;
+    background: bg;
+    border-radius: 4px;
+    height: 30px;
+    width: label.preferred-width + 24px;
+    label := Text {
+        text: root.text;
+        color: root.fg;
+        font-family: Theme.mono;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 1px;
+    }
+}
+
+export component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    callback toggled();
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    border-width: checked ? 0px : 1.5px;
+    border-color: Theme.border-strong;
+    background: checked ? #e4e4ea : transparent;
+    if root.checked: Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M4 12.5 L9.5 18 L20 6.5";
+        stroke: #0b0b0e;
+        stroke-width: 3px;
+        fill: transparent;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// Simple line icons for the file list.
+export component FileIcon inherits Rectangle {
+    in property <string> icon;
+    width: 32px;
+    height: 32px;
+    Path {
+        width: 26px;
+        height: 26px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: #c9c9d1;
+        stroke-width: 1.6px;
+        fill: transparent;
+        commands: root.icon == "film" ? "M4 3 H20 V21 H4 Z M8 3 V21 M16 3 V21 M4 7.5 H8 M4 12 H8 M4 16.5 H8 M16 7.5 H20 M16 12 H20 M16 16.5 H20"
+            : root.icon == "library" ? "M4 10 H20 V20 H4 Z M6 7 H18 M8 4 H16"
+            : root.icon == "clapper" ? "M3 10 H21 V20 H3 Z M3 10 L3 5 L21 5 L21 10 M7 5 L9 10 M12 5 L14 10 M17 5 L19 10"
+            : root.icon == "brain" ? "M12 4 C7 4 4 7.5 4 12 C4 16.5 7 20 12 20 C17 20 20 16.5 20 12 C20 7.5 17 4 12 4 Z M12 4 L12 20 M8 9 C9 10 9 14 8 15 M16 9 C15 10 15 14 16 15"
+            : root.icon == "archive" ? "M3 4 H21 V8 H3 Z M4.5 8 V20 H19.5 V8 M10 12 H14"
+            : root.icon == "disk" ? "M4 6 H20 V18 H4 Z M4 14 H20 M16.5 16 H17.5"
+            : root.icon == "app" ? "M5 5 H19 V19 H5 Z M9 9 H15 V15 H9 Z"
+            : root.icon == "image" ? "M3 5 H21 V19 H3 Z M3 16 L9 10 L14 15 L17 12 L21 16"
+            : "M6 3 H14 L19 8 V21 H6 Z M14 3 V8 H19";
+    }
+}
+
+export component OutlineButton inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.text-dim;
+    in property <color> stroke: Theme.border-strong;
+    in property <color> fill: transparent;
+    callback clicked();
+    height: 36px;
+    width: max(label.preferred-width + 28px, 90px);
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.muted : stroke;
+    background: touch.has-hover ? Theme.panel-2 : fill;
+    label := Text {
+        text: root.text;
+        color: root.fg;
+        font-family: Theme.mono;
+        font-size: 15px;
+        letter-spacing: 1px;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The magenta call to action with corner brackets and glow.
+export component PurgeButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: label.preferred-width + 76px;
+    height: 72px;
+    for corner[i] in 4: Path {
+        x: mod(i, 2) == 0 ? 0px : parent.width - 14px;
+        y: i < 2 ? 0px : parent.height - 14px;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        stroke: Theme.accent;
+        stroke-width: 2.5px;
+        fill: transparent;
+        commands: i == 0 ? "M1 13 V1 H13" : i == 1 ? "M1 1 H13 V13" : i == 2 ? "M1 1 V13 H13" : "M1 13 H13 V1";
+        opacity: root.enabled ? 1 : 0.4;
+    }
+    btn := Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: parent.height - 20px;
+        border-radius: 4px;
+        background: touch.pressed ? #e02fbf : touch.has-hover ? #ff5ee0 : Theme.accent;
+        drop-shadow-blur: root.enabled ? 24px : 0px;
+        drop-shadow-color: #ff3fd880;
+        opacity: root.enabled ? 1 : 0.45;
+        label := Text {
+            text: root.text;
+            color: #120012;
+            font-family: Theme.mono;
+            font-size: 18px;
+            font-weight: 800;
+            letter-spacing: 1.2px;
+        }
+        touch := TouchArea {
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { if root.enabled { root.clicked(); } }
+        }
+    }
+}
