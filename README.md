@@ -51,6 +51,9 @@ remove what you don't need — safely, with everything going to the Trash first.
 3. To scan absolutely everything, give it **Full Disk Access** (the app shows a button that
    opens the right settings page).
 
+After installing a new version you should not need to grant permissions again: since beta 4
+every build is signed with the same certificate (from beta 3 or earlier, grant them once more).
+
 Requires macOS 13 or later, Apple Silicon or Intel.
 
 ## Build from source
@@ -61,6 +64,11 @@ cargo test --workspace         # tests
 scripts/build-app.sh           # dist/MaxSweep.app (icon, Info.plist, ad-hoc signature)
 scripts/make-dmg.sh            # dist/MaxSweep-<version>.dmg
 ```
+
+`build-app.sh` signs with a self-signed "MaxSweep Local Signing" certificate kept in its own
+keychain file under `.signing/` (created on first build, not in git, not in your login
+keychain), so macOS keeps permissions across builds. A Developer ID certificate and
+notarization would be the definitive fix for distribution.
 
 The DMG step uses [`dmgbuild`](https://github.com/dmgbuild/dmgbuild), installed into
 `.venv-tools/` on first run. The layered app icon needs Xcode's `actool` (falls back to a

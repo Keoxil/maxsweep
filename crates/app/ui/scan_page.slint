@@ -237,6 +237,7 @@ export component ScanPage inherits Rectangle {
     callback toggle-item(int);
     callback reveal-item(int);
     callback open-fda();
+    callback dismiss-fda();
 
     VerticalLayout {
         padding-left: 48px;
@@ -314,6 +315,7 @@ export component ScanPage inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 OutlineButton { y: (parent.height - self.height) / 2; text: "OPEN SETTINGS"; clicked => { root.open-fda(); } }
+                OutlineButton { y: (parent.height - self.height) / 2; text: "DON'T SHOW AGAIN"; fg: Theme.muted; clicked => { root.dismiss-fda(); } }
             }
         }
         if root.needs-fda: Rectangle { height: 14px; }

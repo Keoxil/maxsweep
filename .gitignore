@@ -4,3 +4,4 @@
 .src-transfer.tgz
 .venv-tools
 *.tgz
+.signing/

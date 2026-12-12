@@ -129,3 +129,27 @@ password prompt when needed (MaxSweep never sees the password) and keeps "Put Ba
 still refuses, the user gets a dialog naming the missing permission with a button to App
 Management. Tests: `apps_in_applications_are_removable_but_not_the_folder_or_system_apps`,
 `macos_permission_refusals_are_recognised`; end-to-end uninstall of a throwaway test app.
+
+---
+
+# Fix — 2026.12.0-beta.4
+
+**Deleted accounts.** `/Users/Deleted Users/<name>` is owned by the user, but Desktop, Documents,
+Downloads, Library… carry the standard home-folder ACL `group:everyone deny delete`, and two files
+belong to another user. Finder (and NSFileManager) refuse to trash such a tree. Fix: a single
+`rename(2)` of the whole folder into `~/.Trash` is allowed (it removes nothing inside), then
+`chmod -R -N` strips the ACLs from the copy in the Trash so it can be emptied. Only direct children
+of `/Users/Deleted Users` qualify (no links, no `..`, no newline), and an account that still exists
+(`dscl . -read /Users/<name>`) is refused. Delete-for-good, or a failed rename, runs one fixed
+script as root through `osascript … with administrator privileges` (macOS's own prompt): the
+script takes paths NUL-separated from a 0700 temp file, re-validates each one, and every
+AppleScript value is passed through `quoted form of`. Tests: hostile paths (`..`, `$(…)`, quotes,
+newlines, nested, outside) are all refused by the real script without privileges; AppleScript
+quoting; path shape.
+
+**Full Disk Access banner.** Detection now tries TCC.db, then `~/Library/Safari` and `~/Library/Mail`,
+re-checks every 3 s and has "don't show again". **Root cause of lost grants:** ad-hoc signatures
+change with every build, and TCC keys grants to the code signature. Builds are now signed with one
+self-signed certificate kept in a dedicated keychain (`.signing/`, not in the login keychain or its
+search list), giving a stable designated requirement
+(`identifier "app.maxsweep.MaxSweep" and certificate leaf = H"…"`).

@@ -115,7 +115,34 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     set_map(&ui, None, MapStage::Idle);
     play_reveal(&ui);
-    ui.set_needs_fda(!has_full_disk_access());
+    // Full Disk Access banner: shown only while access really is missing, re-checked
+    // every few seconds (granting it in Settings makes it go away without a restart).
+    let fda_poll = Rc::new(Timer::default());
+    {
+        let show = || !has_full_disk_access() && !fda_banner_dismissed_file().exists();
+        ui.set_needs_fda(show());
+        let ui_weak = ui.as_weak();
+        fda_poll.start(TimerMode::Repeated, Duration::from_secs(3), move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_needs_fda() && !show() {
+                    ui.set_needs_fda(false);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_fda(move || {
+            let f = fda_banner_dismissed_file();
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&f, b"1");
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_needs_fda(false);
+            }
+        });
+    }
     ui.on_open_fda(|| {
         let _ = std::process::Command::new("open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
@@ -878,12 +905,21 @@ fn update_selection(ui: &AppWindow, st: &AppState) {
 }
 
 /// macOS only lets apps with Full Disk Access open the privacy database.
+/// Real check: try to read places macOS only opens with Full Disk Access.
+/// Any one that works means access is granted.
 fn has_full_disk_access() -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
-    let db = dirs_home().join("Library/Application Support/com.apple.TCC/TCC.db");
-    std::fs::File::open(db).is_ok()
+    let home = dirs_home();
+    std::fs::File::open(home.join("Library/Application Support/com.apple.TCC/TCC.db")).is_ok()
+        || std::fs::read_dir(home.join("Library/Safari")).is_ok()
+        || std::fs::read_dir(home.join("Library/Mail")).is_ok()
+}
+
+/// The user chose "don't show again" for the Full Disk Access banner.
+fn fda_banner_dismissed_file() -> PathBuf {
+    dirs_home().join("Library/Application Support/MaxSweep/hide-full-disk-access-banner")
 }
 
 /// Hide the squares, then let them sweep in from the left.

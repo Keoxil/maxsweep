@@ -268,6 +268,9 @@ pub fn warnings(path: &Path, home: &Path) -> Vec<(&'static str, bool)> {
     let s = path.to_string_lossy();
     let rel = path.strip_prefix(home).ok();
     let under = |p: &str| rel.is_some_and(|r| r.starts_with(p));
+    if path.starts_with(DELETED_USERS) {
+        out.push(("another account's personal files (documents, photos…)", true));
+    }
     if under("Library/Mobile Documents") || under("Library/CloudStorage") {
         out.push(("in iCloud / a cloud drive: it is removed on every device", true));
     }
@@ -363,6 +366,9 @@ fn own_bundle() -> Option<PathBuf> {
 /// Remove one thing. Links are removed themselves, never followed; folders are
 /// removed with std's remove_dir_all (link-safe) after a cross-disk check.
 fn remove_one(path: &Path, mode: Mode) -> Result<(), String> {
+    if is_deleted_user_item(path) {
+        return remove_deleted_user(path, mode);
+    }
     match mode {
         Mode::Trash => to_trash(path),
         Mode::Permanent => {
@@ -379,6 +385,140 @@ fn remove_one(path: &Path, mode: Mode) -> Result<(), String> {
             }
         }
     }
+}
+
+/// macOS keeps the files of a removed account in this folder.
+pub const DELETED_USERS: &str = "/Users/Deleted Users";
+
+/// A direct child of /Users/Deleted Users (folder or disk image), never a link,
+/// never "." / ".." and never with a slash or newline in its name.
+pub fn is_deleted_user_item(p: &Path) -> bool {
+    let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
+    p.parent() == Some(Path::new(DELETED_USERS))
+        && !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('\n')
+        && fs::symlink_metadata(p).map(|m| !m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// Does a macOS account with this short name still exist? (then its data stays)
+fn account_exists(name: &str) -> bool {
+    let short = name.trim_end_matches(".dmg").trim_end_matches(".sparseimage");
+    std::process::Command::new("/usr/bin/dscl")
+        .args([".", "-read", &format!("/Users/{short}"), "UniqueID"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(true) // if we can't tell, assume it exists and leave it alone
+}
+
+/// Removed account data: home folders carry "everyone: deny delete" rules on
+/// Desktop, Documents, Library…, so Finder refuses. Moving the whole folder in one
+/// rename is allowed; afterwards the copy in the Trash loses those rules so the
+/// Trash can be emptied. Delete for good falls back to one admin operation.
+fn remove_deleted_user(path: &Path, mode: Mode) -> Result<(), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if account_exists(&name) {
+        return Err(format!("the account '{name}' still exists: remove it in System Settings → Users & Groups"));
+    }
+    let home = dirs::home_dir().ok_or("no home folder")?;
+    match mode {
+        Mode::Trash => {
+            let trash = home.join(".Trash");
+            let mut dest = trash.join(&name);
+            let mut n = 2;
+            while fs::symlink_metadata(&dest).is_ok() {
+                dest = trash.join(format!("{name} ({n})"));
+                n += 1;
+            }
+            match fs::rename(path, &dest) {
+                Ok(()) => {
+                    strip_acls(&dest);
+                    Ok(())
+                }
+                Err(_) => run_privileged(path, mode, &home),
+            }
+        }
+        Mode::Permanent => {
+            strip_acls(path);
+            if fs::remove_dir_all(path).is_ok() || fs::remove_file(path).is_ok() {
+                Ok(())
+            } else {
+                run_privileged(path, mode, &home)
+            }
+        }
+    }
+}
+
+/// Remove the "deny delete" access rules from everything inside (our own files).
+fn strip_acls(p: &Path) {
+    let _ = std::process::Command::new("/bin/chmod").arg("-R").arg("-N").arg(p).output();
+}
+
+/// The fixed script run as root. It takes no path from the command line: paths
+/// come NUL-separated from a list file, and each one is re-validated here.
+pub const PRIVILEGED_SCRIPT: &str = r#"#!/bin/bash
+set -u
+uid="$1"; trash="$2"; mode="$3"; list="$4"
+case "$uid" in ''|*[!0-9]*) echo "bad uid"; exit 1;; esac
+case "$trash" in /Users/*/.Trash) ;; *) echo "bad trash"; exit 1;; esac
+case "$mode" in trash|delete) ;; *) echo "bad mode"; exit 1;; esac
+while IFS= read -r -d '' p; do
+  case "$p" in "/Users/Deleted Users/"*) ;; *) echo "refused: $p"; continue;; esac
+  rest="${p#/Users/Deleted Users/}"
+  case "$rest" in ''|.|..|*/*) echo "refused: $p"; continue;; esac
+  if [ -L "$p" ] || [ ! -e "$p" ]; then echo "refused: $p"; continue; fi
+  chflags -R nouchg,noschg "$p" 2>/dev/null
+  chmod -R -N "$p" 2>/dev/null
+  if [ "$mode" = trash ]; then
+    dest="$trash/$rest $(date +%s)"
+    mv -n "$p" "$dest" && chown -R "$uid":staff "$dest" && echo "ok: $p"
+  else
+    rm -rf -- "$p" && echo "ok: $p"
+  fi
+done < "$list"
+"#;
+
+/// Run PRIVILEGED_SCRIPT for one path through macOS's own admin prompt
+/// (we never see the password). Returns Ok only if the script reports "ok".
+fn run_privileged(path: &Path, mode: Mode, home: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("maxsweep-admin-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let script = dir.join("run.sh");
+    let list = dir.join("paths");
+    fs::write(&script, PRIVILEGED_SCRIPT).map_err(|e| e.to_string())?;
+    let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
+    bytes.push(0);
+    fs::write(&list, bytes).map_err(|e| e.to_string())?;
+    let uid = fs::metadata(home).map(|m| m.uid()).map_err(|e| e.to_string())?;
+    let how = if mode == Mode::Trash { "trash" } else { "delete" };
+    let applescript = privileged_applescript(&script, uid, &home.join(".Trash"), how, &list);
+    let out = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(applescript).output();
+    let _ = fs::remove_dir_all(&dir);
+    let out = out.map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() && text.contains("ok: ") {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{NEEDS_PERMISSION}: admin operation did not finish ({}{})", text.trim(), err.trim()))
+    }
+}
+
+/// AppleScript for the admin run. Every value is quoted with AppleScript's own
+/// `quoted form of`, and the only values are our temp files, a number and a word.
+pub fn privileged_applescript(script: &Path, uid: u32, trash: &Path, mode: &str, list: &Path) -> String {
+    let q = |s: &str| format!("quoted form of \"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    format!(
+        "do shell script \"/bin/bash \" & {} & \" \" & {} & \" \" & {} & \" \" & {} & \" \" & {} with administrator privileges",
+        q(&script.to_string_lossy()),
+        q(&uid.to_string()),
+        q(&trash.to_string_lossy()),
+        q(mode),
+        q(&list.to_string_lossy())
+    )
 }
 
 /// A folder inside `dir` that is on another disk (a mounted drive or cloud
@@ -606,5 +746,71 @@ mod uninstall_tests {
         assert!(is_permission_error("Operation not permitted"));
         assert!(is_permission_error("execution error: Not authorized to send Apple events to Finder. (-1743)"));
         assert!(!is_permission_error("No such file or directory"));
+    }
+}
+
+#[cfg(test)]
+mod deleted_user_tests {
+    use super::*;
+
+    #[test]
+    fn only_direct_children_of_deleted_users_qualify() {
+        // these don't exist, so the link check fails closed: shape only
+        for bad in ["/Users/Deleted Users", "/Users/Deleted Users/a/b", "/Users/keoxil", "/Users/Deleted Users/..", "/etc/passwd", "/Users/Deleted Users/x\ny"] {
+            assert!(!is_deleted_user_item(Path::new(bad)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn applescript_quotes_everything() {
+        let s = privileged_applescript(
+            Path::new("/tmp/a \"b\" $(rm -rf ~)/run.sh"),
+            501,
+            Path::new("/Users/me/.Trash"),
+            "trash",
+            Path::new("/tmp/x\\y/paths"),
+        );
+        assert!(s.starts_with("do shell script \"/bin/bash \" & quoted form of \""));
+        assert!(s.ends_with("with administrator privileges"));
+        assert!(s.contains(r#"a \"b\" $(rm -rf ~)"#), "double quotes escaped: {s}");
+        assert!(s.contains(r"x\\y"), "backslashes escaped: {s}");
+        assert_eq!(s.matches("quoted form of").count(), 5);
+    }
+
+    /// Run the real root script as a normal user with hostile input: it must refuse
+    /// every path before touching anything (refusals need no privileges).
+    #[test]
+    fn privileged_script_refuses_hostile_paths() {
+        let dir = std::env::temp_dir().join(format!("maxsweep-script-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("run.sh");
+        fs::write(&script, PRIVILEGED_SCRIPT).unwrap();
+        let hostile = [
+            "/etc/passwd",
+            "/Users/Deleted Users/../keoxil",
+            "/Users/Deleted Users/a/b",
+            "/Users/Deleted Users/",
+            "/Users/Deleted Users/does-not-exist-$(touch /tmp/pwned)",
+            "/Users/Deleted Users/nope\"; rm -rf ~; \"",
+        ];
+        let mut list = Vec::new();
+        for h in hostile {
+            list.extend_from_slice(h.as_bytes());
+            list.push(0);
+        }
+        fs::write(dir.join("paths"), list).unwrap();
+        let out = std::process::Command::new("/bin/bash")
+            .arg(&script).arg("501").arg("/Users/me/.Trash").arg("delete").arg(dir.join("paths"))
+            .output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.matches("refused: ").count(), hostile.len(), "{text}");
+        assert!(!text.contains("ok: "), "{text}");
+        assert!(!Path::new("/tmp/pwned").exists(), "no command injection");
+        // bad parameters stop the script before reading any path
+        for (uid, trash, mode) in [("5o1", "/Users/me/.Trash", "trash"), ("501", "/etc", "trash"), ("501", "/Users/me/.Trash", "rm")] {
+            let o = std::process::Command::new("/bin/bash").arg(&script).arg(uid).arg(trash).arg(mode).arg(dir.join("paths")).output().unwrap();
+            assert!(!o.status.success(), "{uid} {trash} {mode}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

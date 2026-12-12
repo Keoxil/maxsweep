@@ -199,6 +199,7 @@ export component AppWindow inherits Window {
     callback sw-execute();
     callback sw-restore();
     callback open-fda();
+    callback dismiss-fda();
     callback ap-pick(int);
     callback ap-toggle(int);
     callback ap-inspect(int);
@@ -282,6 +283,7 @@ export component AppWindow inherits Window {
                 map-reveal: root.map-reveal;
                 needs-fda: root.needs-fda;
                 open-fda => { root.open-fda(); }
+                dismiss-fda => { root.dismiss-fda(); }
                 legend-top: root.legend-top;
                 legend-bottom: root.legend-bottom;
                 items: root.items;

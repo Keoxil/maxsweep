@@ -59,8 +59,37 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "▸ Signing (ad-hoc)…"
-codesign --force --deep --sign - "$APP"
+# Sign every build with the SAME local certificate. macOS ties permissions (Full Disk
+# Access, App Management, Automation) to the signature: with ad-hoc signing every build
+# looked like a new app and lost them. The certificate lives in its own keychain file
+# in .signing/ (not in git, not in your login keychain) and is created once.
+# A Developer ID certificate + notarization would be the definitive fix.
+SIGN_DIR=.signing
+KC="$PWD/$SIGN_DIR/maxsweep-signing.keychain-db"
+IDENTITY="MaxSweep Local Signing"
+if [ ! -f "$KC" ]; then
+  echo "▸ Creating the local signing certificate (once)…"
+  mkdir -p "$SIGN_DIR"; chmod 700 "$SIGN_DIR"
+  openssl rand -hex 24 > "$SIGN_DIR/keychain-password"; chmod 600 "$SIGN_DIR/keychain-password"
+  TMP=$(mktemp -d)
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$IDENTITY" \
+    -keyout "$TMP/key.pem" -out "$TMP/cert.pem" \
+    -addext "basicConstraints=critical,CA:false" \
+    -addext "keyUsage=critical,digitalSignature" \
+    -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
+  P12PW=$(openssl rand -hex 12)
+  openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout "pass:$P12PW"
+  security create-keychain -p "$(cat "$SIGN_DIR/keychain-password")" "$KC"
+  security set-keychain-settings "$KC"   # no auto-lock
+  security import "$TMP/id.p12" -k "$KC" -P "$P12PW" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$(cat "$SIGN_DIR/keychain-password")" "$KC" >/dev/null
+  rm -rf "$TMP"
+fi
+security unlock-keychain -p "$(cat "$SIGN_DIR/keychain-password")" "$KC"
+
+echo "▸ Signing with '$IDENTITY'…"
+codesign --force --deep --keychain "$KC" --sign "$IDENTITY" "$APP"
 codesign --verify --verbose=1 "$APP"
+codesign -d -r- "$APP" 2>&1 | grep designated
 
 echo "✓ $APP ($(du -sh "$APP" | cut -f1))"

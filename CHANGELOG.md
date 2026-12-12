@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026.12.0-beta.4 — deleted accounts and permissions
+
+- Fixed: data of a removed macOS account (`/Users/Deleted Users/…`) could not be removed.
+  Home folders carry "everyone: deny delete" rules, so Finder refused. MaxSweep now moves the
+  whole folder to your Trash in one step (no password needed), then removes those rules from
+  the copy in the Trash so it can be emptied. Delete-for-good falls back to one operation
+  through macOS's own admin prompt, with a fixed, self-validating script. An account that
+  still exists is never touched. Typed DELETE is required.
+- Fixed: the Full Disk Access banner kept showing. Access is checked for real, re-checked every
+  few seconds (it disappears as soon as you grant it) and can be hidden for good.
+- Root cause of lost permissions: every build was ad-hoc signed, so macOS treated each beta as a
+  new app. Builds are now signed with one stable local certificate, so Full Disk Access, App
+  Management and Automation grants survive updates (grant them once more after installing beta 4).
+
 ## 2026.12.0-beta.3 — app uninstall fix
 
 - Fixed: uninstalling apps failed with "you don't have permission". macOS protects apps
